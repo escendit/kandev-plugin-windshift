@@ -153,5 +153,5 @@ func TestClientMapsErrors(t *testing.T) {
 func TestNewWindshiftClientNormalizesBaseURL(t *testing.T) {
 	client := NewWindshiftClient("https://windshift.example.com/", "t", nil)
 	assert.Equal(t, "https://windshift.example.com/rest/api/v2/items", client.url("/items"))
-	assert.Equal(t, "https://windshift.example.com/workspaces/7/items/42", client.ItemWebURL(7, 42))
+	assert.Equal(t, "https://windshift.example.com/workspaces/7/items/42", itemWebURL("https://windshift.example.com/", 7, 42))
 }

@@ -226,6 +226,24 @@ func TestItemsImportCreatesLinkedTask(t *testing.T) {
 	assert.Equal(t, 42, link.ItemID)
 }
 
+func TestLinkRejectsItemsFromOtherWindshiftWorkspaces(t *testing.T) {
+	f := newActionFixture(t)
+	body := settingsBody("crw_secret")
+	body["settings"].(map[string]any)["windshift_workspace_id"] = 8
+	status, out := f.invoke(t, "settings.save", "ws-a", "", body)
+	require.Equal(t, 200, status, out)
+
+	status, out = f.invoke(t, "items.import", "ws-a", "", map[string]any{"item_id": 42})
+	assert.Equal(t, 400, status)
+	assert.Contains(t, out["error"], "not in the configured Windshift workspace")
+	assert.Empty(t, f.host.created)
+
+	status, _ = f.invoke(t, "task.link", "ws-a", "task-1", map[string]any{"item_id": 42})
+	assert.Equal(t, 400, status)
+	_, found, _ := Store{Host: f.host}.Link(context.Background(), "task-1")
+	assert.False(t, found)
+}
+
 func TestActionErrors(t *testing.T) {
 	f := newActionFixture(t)
 	status, _ := f.invoke(t, "nope", "ws-a", "", nil)

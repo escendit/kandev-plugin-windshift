@@ -36,11 +36,6 @@ func NewWindshiftClient(baseURL, token string, hc *http.Client) *WindshiftClient
 
 func (c *WindshiftClient) url(path string) string { return c.base + apiPrefix + path }
 
-// ItemWebURL is the item's page in the Windshift web app.
-func (c *WindshiftClient) ItemWebURL(workspaceID, itemID int) string {
-	return itemWebURL(c.base, workspaceID, itemID)
-}
-
 // itemWebURL is an item's page under a Windshift instance origin.
 func itemWebURL(baseURL string, workspaceID, itemID int) string {
 	return fmt.Sprintf("%s/workspaces/%d/items/%d", strings.TrimRight(baseURL, "/"), workspaceID, itemID)

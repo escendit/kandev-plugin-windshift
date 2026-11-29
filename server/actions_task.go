@@ -75,6 +75,11 @@ func (p *windshiftPlugin) linkFor(ctx context.Context, workspaceID string, itemI
 	if err != nil {
 		return TaskLink{}, nil, err
 	}
+	// The token may see other Windshift workspaces; keep links within the
+	// one this Kandev workspace is configured for.
+	if item.WorkspaceID != settings.WindshiftWorkspaceID {
+		return TaskLink{}, nil, badRequest("that item is not in the configured Windshift workspace")
+	}
 	return TaskLink{
 		WorkspaceID: workspaceID, ItemID: item.ID, ItemKey: item.Key, ItemTitle: item.Title,
 		ItemURL: itemWebURL(settings.BaseURL, item.WorkspaceID, item.ID), TimeProjectID: item.TimeProjectID,
