@@ -1,2 +1,62 @@
 # kandev-plugin-windshift
-Winshift runtime plugin for KanDev
+
+Windshift runtime plugin for [Kandev](https://github.com/kdlbs/kandev). It connects
+each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instance.
+
+## Features
+
+- **Per-workspace connection**: instance URL, API token (stored as an encrypted
+  plugin secret per workspace), and Windshift workspace. Each Kandev workspace
+  is configured independently under **Settings > Integrations > Windshift**.
+- **Browse and import**: the **Windshift** page lists the workspace's items with
+  search and paging, and imports an item as a linked Kandev task.
+- **Task panel**: link a task to an item, close the item (optional comment,
+  allowed statuses only), book agent time, or unlink.
+- **Auto-close** (checkbox): when a linked task completes, the item moves to the
+  configured status or the first Done-type status.
+- **Comment on close** (checkbox): posts a short completion comment first.
+- **Auto-book time** (checkbox): books the task's agent session time.
+  - Overlapping sessions are added up.
+  - Rounding (checkbox, default on) applies to the task total: increment 5, 10,
+    15, 30 (default) or 60 minutes, up (default) or to nearest.
+  - Worklogs are split per calendar day in the configured timezone; the rounding
+    difference goes on the last day.
+  - Each session is booked once, even when a task is reopened and completed again.
+
+Redelivered events are safe: every comment, transition and worklog is recorded
+per event in task state and never repeated.
+
+## Windshift token scopes
+
+`items:read`, `items:write`, `workspaces:read`, `time:read`, `time:write`.
+
+## Limitations
+
+- **Time source**: only *Sessions (start to end)* is available. Session spans can
+  include idle time. *Agent turns* needs Kandev to expose per-turn timing to
+  plugins; see issue #2.
+- **Health**: the connection is checked when settings are saved and on
+  **Test connection**; there is no background poller.
+- **Statuses with required fields** cannot be set from Kandev; use Windshift.
+- Changing settings or the token requires a Kandev administrator.
+
+## Development
+
+Requires Go 1.26+ and Node 20.19+/22.12+.
+
+```sh
+npm ci --ignore-scripts
+make sdk-check check-format vet test build
+```
+
+Packaging uses the backend-owned `plugin-pack` from a Kandev checkout at the
+revision in `.kandev-tooling-ref` (see the template's instructions), or any
+backend directory via `KANDEV_TOOLING`:
+
+```sh
+make verify-package-host KANDEV_TOOLING=/path/to/kandev/apps/backend
+make verify-package      KANDEV_TOOLING=/path/to/kandev/apps/backend
+```
+
+Install the resulting `kandev-plugin-windshift-<version>.tar.gz` via
+**Settings > Plugins**.
