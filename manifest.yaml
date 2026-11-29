@@ -1,0 +1,94 @@
+# Kandev plugin manifest for the Windshift integration.
+#
+# `id` matches the Go module (go.mod), the Makefile BIN name, and the id passed
+# to window.registerKandevPlugin(...) in ui/bundle.js.
+id: "kandev-plugin-windshift"
+api_version: 2
+version: "0.1.0"
+display_name: "Windshift"
+description: "Connects each Kandev workspace to a self-hosted Windshift instance: browse and import items, link them to tasks, close them and book agent time automatically when a task completes."
+author: "escendit"
+repo_url: "https://github.com/escendit/kandev-plugin-windshift"
+categories: ["connector", "automation"]
+
+# SDK 0.1.0 declares the SDK-wide host floor 0.99.0 (also required for
+# admin-access actions, which need 0.91.1 or later).
+min_kandev_version: "0.99.0"
+
+runtime:
+  type: binary
+  executables:
+    linux-amd64: "server/plugin-linux-amd64"
+    linux-arm64: "server/plugin-linux-arm64"
+    darwin-amd64: "server/plugin-darwin-amd64"
+    darwin-arm64: "server/plugin-darwin-arm64"
+    windows-amd64: "server/plugin-windows-amd64.exe"
+
+# Declare only what the backend uses:
+#   events: task.state_changed drives auto-close and auto-book.
+#   state: per-workspace settings and per-task links and ledgers.
+#   secrets: one Windshift API token per workspace.
+#   api_read tasks/sessions: task titles and session times for booking.
+#   api_write tasks: importing a Windshift item creates a Kandev task.
+capabilities:
+  events: ["task.state_changed"]
+  state: true
+  secrets: true
+  api_read: ["tasks", "sessions"]
+  api_write: ["tasks"]
+
+# Authenticated browser actions. Kandev verifies the caller and the
+# workspace/task selectors before HandleAction runs. Changing credentials is
+# limited to administrators.
+actions:
+  - key: "settings.get"
+    scope: "workspace"
+    max_body_bytes: 16384
+  - key: "settings.save"
+    scope: "workspace"
+    access: "admin"
+    max_body_bytes: 16384
+  - key: "settings.check"
+    scope: "workspace"
+    max_body_bytes: 16384
+  - key: "settings.disconnect"
+    scope: "workspace"
+    access: "admin"
+    max_body_bytes: 16384
+  - key: "windshift.workspaces"
+    scope: "workspace"
+    access: "admin"
+    max_body_bytes: 16384
+  - key: "windshift.statuses"
+    scope: "workspace"
+    max_body_bytes: 16384
+  - key: "windshift.time_projects"
+    scope: "workspace"
+    max_body_bytes: 16384
+  - key: "items.list"
+    scope: "workspace"
+    max_body_bytes: 16384
+  - key: "items.import"
+    scope: "workspace"
+    max_body_bytes: 16384
+  - key: "task.get"
+    scope: "task"
+    max_body_bytes: 16384
+  - key: "task.link"
+    scope: "task"
+    max_body_bytes: 16384
+  - key: "task.unlink"
+    scope: "task"
+    max_body_bytes: 16384
+  - key: "task.transitions"
+    scope: "task"
+    max_body_bytes: 16384
+  - key: "task.close"
+    scope: "task"
+    max_body_bytes: 16384
+  - key: "task.book"
+    scope: "task"
+    max_body_bytes: 16384
+
+ui:
+  bundle: "/ui/bundle.js"
