@@ -1,0 +1,293 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/kdlbs/kandev/pluginsdk"
+)
+
+// TimeSource selects how a task's agent time is measured.
+type TimeSource string
+
+const (
+	// TimeSourceSessions sums agent session start-to-end spans.
+	TimeSourceSessions TimeSource = "sessions"
+	// TimeSourceTurns sums agent turn durations. It needs Kandev to expose
+	// per-turn timing to plugins and is rejected until then.
+	TimeSourceTurns TimeSource = "turns"
+)
+
+const (
+	stateScopeWorkspace = "workspace"
+	stateScopeTask      = "task"
+	settingsKey         = "settings"
+	linkKey             = "windshift_link"
+	ledgerKey           = "windshift_ledger"
+	maxProcessedEvents  = 50
+)
+
+var allowedIncrements = []int{5, 10, 15, 30, 60}
+
+// WorkspaceSettings is one Kandev workspace's Windshift configuration. The
+// API token is stored separately as a plugin secret.
+type WorkspaceSettings struct {
+	BaseURL                string       `json:"base_url"`
+	WindshiftWorkspaceID   int          `json:"windshift_workspace_id"`
+	WindshiftWorkspaceName string       `json:"windshift_workspace_name"`
+	AutoClose              bool         `json:"auto_close"`
+	CloseStatusID          int          `json:"close_status_id"`
+	CommentOnClose         bool         `json:"comment_on_close"`
+	AutoBookTime           bool         `json:"auto_book_time"`
+	TimeSource             TimeSource   `json:"time_source"`
+	RoundingEnabled        bool         `json:"rounding_enabled"`
+	RoundingIncrement      int          `json:"rounding_increment"`
+	RoundingMode           RoundingMode `json:"rounding_mode"`
+	DefaultTimeProjectID   int          `json:"default_time_project_id"`
+	Timezone               string       `json:"timezone"`
+}
+
+// DefaultSettings returns the settings a new workspace starts with.
+func DefaultSettings() WorkspaceSettings {
+	return WorkspaceSettings{
+		CommentOnClose:    true,
+		TimeSource:        TimeSourceSessions,
+		RoundingEnabled:   true,
+		RoundingIncrement: 30,
+		RoundingMode:      RoundUp,
+		Timezone:          "UTC",
+	}
+}
+
+// Validate checks settings before they are saved.
+func (s WorkspaceSettings) Validate() error {
+	if err := validateBaseURL(s.BaseURL); err != nil {
+		return err
+	}
+	if s.WindshiftWorkspaceID <= 0 {
+		return errors.New("choose a Windshift workspace")
+	}
+	switch s.TimeSource {
+	case TimeSourceSessions:
+	case TimeSourceTurns:
+		return errors.New("the agent-turns time source needs Kandev to expose turn timing to plugins; use sessions for now")
+	default:
+		return fmt.Errorf("unknown time source %q", s.TimeSource)
+	}
+	if !slices.Contains(allowedIncrements, s.RoundingIncrement) {
+		return fmt.Errorf("rounding increment must be one of %v minutes", allowedIncrements)
+	}
+	if s.RoundingMode != RoundUp && s.RoundingMode != RoundNearest {
+		return fmt.Errorf("rounding direction must be %q or %q", RoundUp, RoundNearest)
+	}
+	if _, err := time.LoadLocation(s.Timezone); err != nil || s.Timezone == "" {
+		return fmt.Errorf("unknown timezone %q", s.Timezone)
+	}
+	return nil
+}
+
+func validateBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return errors.New("enter the Windshift URL, for example https://windshift.example.com")
+	}
+	if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return errors.New("the Windshift URL must be the instance origin without a path")
+	}
+	host := u.Hostname()
+	local := host == "localhost" || net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback()
+	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
+		return errors.New("the Windshift URL must use https")
+	}
+	return nil
+}
+
+// Rounding returns the rounding rule these settings describe.
+func (s WorkspaceSettings) Rounding() Rounding {
+	return Rounding{Enabled: s.RoundingEnabled, IncrementMinutes: s.RoundingIncrement, Mode: s.RoundingMode}
+}
+
+// TaskLink connects a Kandev task to a Windshift item.
+type TaskLink struct {
+	WorkspaceID   string `json:"workspace_id"`
+	ItemID        int    `json:"item_id"`
+	ItemKey       string `json:"item_key"`
+	ItemTitle     string `json:"item_title"`
+	ItemURL       string `json:"item_url"`
+	TimeProjectID int    `json:"time_project_id"`
+}
+
+// Ledger records what was already done for a task, so duplicate event
+// deliveries and reopened tasks never close or book twice.
+type Ledger struct {
+	ProcessedEvents []string `json:"processed_events"`
+	BookedSessions  []string `json:"booked_sessions"`
+	WorklogIDs      []int    `json:"worklog_ids"`
+}
+
+// Processed reports whether an event id was already handled.
+func (l *Ledger) Processed(eventID string) bool { return slices.Contains(l.ProcessedEvents, eventID) }
+
+// MarkProcessed remembers an event id, keeping only the most recent ones.
+func (l *Ledger) MarkProcessed(eventID string) {
+	if l.Processed(eventID) {
+		return
+	}
+	l.ProcessedEvents = append(l.ProcessedEvents, eventID)
+	if extra := len(l.ProcessedEvents) - maxProcessedEvents; extra > 0 {
+		l.ProcessedEvents = l.ProcessedEvents[extra:]
+	}
+}
+
+// SessionBooked reports whether a session's time was already booked.
+func (l *Ledger) SessionBooked(sessionID string) bool {
+	return slices.Contains(l.BookedSessions, sessionID)
+}
+
+// MarkSessionsBooked records booked sessions.
+func (l *Ledger) MarkSessionsBooked(sessionIDs []string) {
+	for _, id := range sessionIDs {
+		if !l.SessionBooked(id) {
+			l.BookedSessions = append(l.BookedSessions, id)
+		}
+	}
+}
+
+// Store persists plugin data through the Kandev Host: settings per
+// workspace in Host state, tokens as plugin secrets, links and ledgers per
+// task in Host state.
+type Store struct {
+	Host pluginsdk.Host
+}
+
+func tokenSecretKey(workspaceID string) string { return "workspace." + workspaceID + ".token" }
+
+func requireID(kind, id string) error {
+	if id == "" {
+		return fmt.Errorf("a Kandev %s id is required", kind)
+	}
+	return nil
+}
+
+func (s Store) put(ctx context.Context, scope, scopeID, key string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	return s.Host.SetState(ctx, scope, scopeID, key, m)
+}
+
+func (s Store) get(ctx context.Context, scope, scopeID, key string, out any) (bool, error) {
+	m, found, err := s.Host.GetState(ctx, scope, scopeID, key)
+	if err != nil || !found {
+		return false, err
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return false, err
+	}
+	return true, json.Unmarshal(raw, out)
+}
+
+// SaveSettings stores a workspace's settings.
+func (s Store) SaveSettings(ctx context.Context, workspaceID string, settings WorkspaceSettings) error {
+	if err := requireID("workspace", workspaceID); err != nil {
+		return err
+	}
+	return s.put(ctx, stateScopeWorkspace, workspaceID, settingsKey, settings)
+}
+
+// LoadSettings reads a workspace's settings.
+func (s Store) LoadSettings(ctx context.Context, workspaceID string) (WorkspaceSettings, bool, error) {
+	settings := DefaultSettings()
+	if err := requireID("workspace", workspaceID); err != nil {
+		return settings, false, err
+	}
+	found, err := s.get(ctx, stateScopeWorkspace, workspaceID, settingsKey, &settings)
+	return settings, found, err
+}
+
+// SaveToken stores a workspace's Windshift API token in the plugin vault.
+func (s Store) SaveToken(ctx context.Context, workspaceID, token string) error {
+	if err := requireID("workspace", workspaceID); err != nil {
+		return err
+	}
+	return s.Host.SetSecret(ctx, tokenSecretKey(workspaceID), token)
+}
+
+// Token reads a workspace's token; empty when none is stored.
+func (s Store) Token(ctx context.Context, workspaceID string) (string, error) {
+	if err := requireID("workspace", workspaceID); err != nil {
+		return "", err
+	}
+	token, found, err := s.Host.GetSecret(ctx, tokenSecretKey(workspaceID))
+	if err != nil || !found {
+		return "", err
+	}
+	return token, nil
+}
+
+// Disconnect removes a workspace's settings and token.
+func (s Store) Disconnect(ctx context.Context, workspaceID string) error {
+	if err := requireID("workspace", workspaceID); err != nil {
+		return err
+	}
+	if err := s.Host.DeleteSecret(ctx, tokenSecretKey(workspaceID)); err != nil {
+		return err
+	}
+	return s.Host.DeleteState(ctx, stateScopeWorkspace, workspaceID, settingsKey)
+}
+
+// Link reads a task's Windshift link.
+func (s Store) Link(ctx context.Context, taskID string) (TaskLink, bool, error) {
+	var link TaskLink
+	if err := requireID("task", taskID); err != nil {
+		return link, false, err
+	}
+	found, err := s.get(ctx, stateScopeTask, taskID, linkKey, &link)
+	return link, found, err
+}
+
+// SaveLink stores a task's Windshift link.
+func (s Store) SaveLink(ctx context.Context, taskID string, link TaskLink) error {
+	if err := requireID("task", taskID); err != nil {
+		return err
+	}
+	return s.put(ctx, stateScopeTask, taskID, linkKey, link)
+}
+
+// DeleteLink removes a task's Windshift link. The Windshift item is unchanged.
+func (s Store) DeleteLink(ctx context.Context, taskID string) error {
+	if err := requireID("task", taskID); err != nil {
+		return err
+	}
+	return s.Host.DeleteState(ctx, stateScopeTask, taskID, linkKey)
+}
+
+// Ledger reads a task's ledger; empty when none exists.
+func (s Store) Ledger(ctx context.Context, taskID string) (Ledger, error) {
+	var ledger Ledger
+	if err := requireID("task", taskID); err != nil {
+		return ledger, err
+	}
+	_, err := s.get(ctx, stateScopeTask, taskID, ledgerKey, &ledger)
+	return ledger, err
+}
+
+// SaveLedger stores a task's ledger.
+func (s Store) SaveLedger(ctx context.Context, taskID string, ledger Ledger) error {
+	if err := requireID("task", taskID); err != nil {
+		return err
+	}
+	return s.put(ctx, stateScopeTask, taskID, ledgerKey, ledger)
+}
