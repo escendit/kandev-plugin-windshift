@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -208,13 +210,18 @@ type BookResult struct {
 	Entries []WorklogEntry `json:"entries"`
 }
 
-// bookTime books not-yet-booked session time. Sessions without an end use
-// end; the result is rounded per task and split into per-day worklogs.
-func (s *CompletionService) bookTime(ctx context.Context, tc *taskContext, end time.Time, stepPrefix string) (BookResult, error) {
-	intervals, sessionIDs, err := s.unbookedIntervals(ctx, tc, end)
+// bookTime books not-yet-booked session time, rounded per task and split
+// into per-day worklogs. Sessions without an end are booked up to openEnd;
+// when openEnd is zero they are skipped and booked once they have ended.
+//
+// Step keys combine stepPrefix with the set of sessions being booked, so a
+// retry after a partial failure skips worklogs that were already created.
+func (s *CompletionService) bookTime(ctx context.Context, tc *taskContext, openEnd time.Time, stepPrefix string) (BookResult, error) {
+	intervals, sessionIDs, err := s.unbookedIntervals(ctx, tc, openEnd)
 	if err != nil || len(intervals) == 0 {
 		return BookResult{}, err
 	}
+	stepPrefix += ":" + sessionSetKey(sessionIDs)
 	projectID, err := s.timeProject(ctx, tc)
 	if err != nil {
 		return BookResult{}, err
@@ -254,7 +261,15 @@ func worklogRequest(e WorklogEntry, projectID, itemID int, timezone, description
 	}
 }
 
-func (s *CompletionService) unbookedIntervals(ctx context.Context, tc *taskContext, end time.Time) ([]Interval, []string, error) {
+// sessionSetKey identifies a set of sessions independently of their order.
+func sessionSetKey(ids []string) string {
+	sorted := slices.Clone(ids)
+	slices.Sort(sorted)
+	sum := sha256.Sum256([]byte(strings.Join(sorted, "\n")))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (s *CompletionService) unbookedIntervals(ctx context.Context, tc *taskContext, openEnd time.Time) ([]Interval, []string, error) {
 	var intervals []Interval
 	var ids []string
 	page := pluginsdk.Page{Limit: sessionPageLimit}
@@ -267,7 +282,7 @@ func (s *CompletionService) unbookedIntervals(ctx context.Context, tc *taskConte
 			if tc.ledger.SessionBooked(sess.ID) {
 				continue
 			}
-			if iv, ok := sessionInterval(sess, end); ok {
+			if iv, ok := sessionInterval(sess, openEnd); ok {
 				intervals = append(intervals, iv)
 				ids = append(ids, sess.ID)
 			}
@@ -279,16 +294,23 @@ func (s *CompletionService) unbookedIntervals(ctx context.Context, tc *taskConte
 	}
 }
 
-func sessionInterval(sess pluginsdk.Session, fallbackEnd time.Time) (Interval, bool) {
+// sessionInterval is a session's work span. A session that has not ended
+// uses openEnd, or is skipped when openEnd is zero.
+func sessionInterval(sess pluginsdk.Session, openEnd time.Time) (Interval, bool) {
 	start, err := time.Parse(time.RFC3339Nano, sess.StartedAt)
 	if err != nil {
 		return Interval{}, false
 	}
-	end := fallbackEnd
+	end := openEnd
 	if sess.EndedAt != nil {
-		if parsed, err := time.Parse(time.RFC3339Nano, *sess.EndedAt); err == nil {
-			end = parsed
+		parsed, err := time.Parse(time.RFC3339Nano, *sess.EndedAt)
+		if err != nil {
+			return Interval{}, false
 		}
+		end = parsed
+	}
+	if end.IsZero() {
+		return Interval{}, false
 	}
 	return Interval{Start: start, End: end}, end.After(start)
 }

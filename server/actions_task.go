@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 )
@@ -213,8 +214,9 @@ func (p *windshiftPlugin) taskBook(ctx context.Context, actx pluginsdk.VerifiedA
 	if err != nil {
 		return nil, err
 	}
-	stepPrefix := fmt.Sprintf("manual-book:%d", p.now().UnixNano())
-	result, err := svc.bookTime(ctx, tc, p.now(), stepPrefix)
+	// Sessions still running are left for a later booking, so their time is
+	// not cut off at "now" and then lost.
+	result, err := svc.bookTime(ctx, tc, time.Time{}, "manual-book")
 	if err != nil {
 		return nil, err
 	}

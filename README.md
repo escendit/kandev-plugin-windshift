@@ -22,6 +22,9 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
   - Worklogs are split per calendar day in the configured timezone; the rounding
     difference goes on the last day.
   - Each session is booked once, even when a task is reopened and completed again.
+  - **Book agent time** in the task panel books only sessions that have ended;
+    a running session is booked once it ends. Retrying after a failure never
+    creates the same worklog twice.
 
 Redelivered events are safe: every comment, transition and worklog is recorded
 per event in task state and never repeated.
@@ -39,6 +42,9 @@ per event in task state and never repeated.
   **Test connection**; there is no background poller.
 - **Statuses with required fields** cannot be set from Kandev; use Windshift.
 - Changing settings or the token requires a Kandev administrator.
+- Changing the Windshift URL requires entering the token again; the stored token
+  is only ever sent to the URL it was saved with.
+- Only items in the configured Windshift workspace can be linked or imported.
 
 ## Development
 

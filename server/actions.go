@@ -156,16 +156,9 @@ func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.Verif
 		return nil, badRequest("%s", err.Error())
 	}
 	store := p.store()
-	token := strings.TrimSpace(in.Token)
-	if token == "" {
-		existing, err := store.Token(ctx, actx.WorkspaceID)
-		if err != nil {
-			return nil, err
-		}
-		token = existing
-	}
-	if token == "" {
-		return nil, badRequest("enter a Windshift API token")
+	token, err := p.resolveToken(ctx, actx.WorkspaceID, in.Settings.BaseURL, in.Token)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := p.newClient(in.Settings.BaseURL, token).ListWorkspaces(ctx); err != nil {
 		return nil, err
@@ -208,6 +201,31 @@ func (p *windshiftPlugin) settingsDisconnect(ctx context.Context, actx pluginsdk
 	return map[string]any{"configured": false}, nil
 }
 
+// resolveToken returns the entered token, or the stored one when the field
+// is blank. The stored token is only reused for the URL it was saved with,
+// so changing the URL can never send it to a different host.
+func (p *windshiftPlugin) resolveToken(ctx context.Context, workspaceID, baseURL, entered string) (string, error) {
+	if token := strings.TrimSpace(entered); token != "" {
+		return token, nil
+	}
+	store := p.store()
+	settings, found, err := store.LoadSettings(ctx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	token, err := store.Token(ctx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	if token == "" {
+		return "", badRequest("enter a Windshift API token")
+	}
+	if !found || settings.BaseURL != baseURL {
+		return "", badRequest("enter the API token again: the stored token is only used with the saved Windshift URL")
+	}
+	return token, nil
+}
+
 // workspaceClient builds a client from the workspace's saved connection.
 func (p *windshiftPlugin) workspaceClient(ctx context.Context, workspaceID string) (*WindshiftClient, WorkspaceSettings, error) {
 	store := p.store()
@@ -239,8 +257,7 @@ func (p *windshiftPlugin) windshiftWorkspaces(ctx context.Context, actx pluginsd
 	if err := decode(body, &in); err != nil {
 		return nil, err
 	}
-	store := p.store()
-	settings, _, err := store.LoadSettings(ctx, actx.WorkspaceID)
+	settings, _, err := p.store().LoadSettings(ctx, actx.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -251,14 +268,9 @@ func (p *windshiftPlugin) windshiftWorkspaces(ctx context.Context, actx pluginsd
 	if err := validateBaseURL(base); err != nil {
 		return nil, badRequest("%s", err.Error())
 	}
-	token := strings.TrimSpace(in.Token)
-	if token == "" {
-		if token, err = store.Token(ctx, actx.WorkspaceID); err != nil {
-			return nil, err
-		}
-	}
-	if token == "" {
-		return nil, badRequest("enter a Windshift API token")
+	token, err := p.resolveToken(ctx, actx.WorkspaceID, base, in.Token)
+	if err != nil {
+		return nil, err
 	}
 	workspaces, err := p.newClient(base, token).ListWorkspaces(ctx)
 	if err != nil {

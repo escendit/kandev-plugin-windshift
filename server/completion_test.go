@@ -16,6 +16,10 @@ type windshiftStub struct {
 	client         *WindshiftClient
 	callsRef       *[]recordedRequest
 	failTransition bool
+	// failWorklogsFrom makes the Nth and later worklog POSTs fail (1-based);
+	// zero never fails.
+	failWorklogsFrom int
+	worklogPosts     int
 }
 
 // newWindshiftStub serves the routes a completion uses. The route map is read
@@ -28,7 +32,14 @@ func newWindshiftStub(t *testing.T) *windshiftStub {
 			{"id":5,"name":"Review","builtin_key":"","value":"review"},
 			{"id":9,"name":"Done","builtin_key":"done","value":"done"}]}}`),
 		"POST /rest/api/v2/items/42/comments": reply(201, `{"data":{"id":1}}`),
-		"POST /rest/api/v2/time/worklogs":     reply(201, `{"data":{"id":77}}`),
+		"POST /rest/api/v2/time/worklogs": func(w http.ResponseWriter) {
+			stub.worklogPosts++
+			if stub.failWorklogsFrom > 0 && stub.worklogPosts >= stub.failWorklogsFrom {
+				reply(503, `{"error":{"code":"unavailable","message":"down"}}`)(w)
+				return
+			}
+			reply(201, `{"data":{"id":77}}`)(w)
+		},
 		"POST /rest/api/v2/items/42/transition": func(w http.ResponseWriter) {
 			if stub.failTransition {
 				reply(503, `{"error":{"code":"unavailable","message":"down"}}`)(w)
@@ -229,4 +240,55 @@ func TestCompletionWithoutTimeProjectFails(t *testing.T) {
 	err := f.service.HandleEvent(context.Background(), completedEvent("e"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "time project")
+}
+
+func TestManualBookingLeavesRunningSessionsForLater(t *testing.T) {
+	f := newCompletionFixture(t, nil)
+	ctx := context.Background()
+	f.host.sessions = append(f.host.sessions, session("s2", "task-1", "2026-11-29T10:00:00Z", ""))
+
+	tc, err := f.service.load(ctx, "ws-a", "task-1")
+	require.NoError(t, err)
+	result, err := f.service.bookTime(ctx, tc, time.Time{}, "manual-book")
+	require.NoError(t, err)
+	assert.Equal(t, 60, result.Minutes, "only the ended session is booked")
+
+	ledger, _ := f.service.Store.Ledger(ctx, "task-1")
+	assert.Equal(t, []string{"s1"}, ledger.BookedSessions, "the running session stays unbooked")
+
+	end := "2026-11-29T10:20:00Z"
+	f.host.sessions[1].EndedAt = &end
+	tc, err = f.service.load(ctx, "ws-a", "task-1")
+	require.NoError(t, err)
+	result, err = f.service.bookTime(ctx, tc, time.Time{}, "manual-book")
+	require.NoError(t, err)
+	assert.Equal(t, 30, result.Minutes, "the session is booked once it has ended")
+	assert.Len(t, f.stub.bodies("/rest/api/v2/time/worklogs"), 2)
+}
+
+func TestManualBookingRetryDoesNotDuplicateWorklogs(t *testing.T) {
+	f := newCompletionFixture(t, nil)
+	ctx := context.Background()
+	f.host.sessions = []pluginsdk.Session{session("s1", "task-1", "2026-11-28T23:00:00Z", "2026-11-29T01:00:00Z")}
+	f.stub.failWorklogsFrom = 2
+
+	tc, err := f.service.load(ctx, "ws-a", "task-1")
+	require.NoError(t, err)
+	_, err = f.service.bookTime(ctx, tc, time.Time{}, "manual-book")
+	require.Error(t, err, "the second day's worklog fails")
+
+	f.stub.failWorklogsFrom = 0
+	tc, err = f.service.load(ctx, "ws-a", "task-1")
+	require.NoError(t, err)
+	_, err = f.service.bookTime(ctx, tc, time.Time{}, "manual-book")
+	require.NoError(t, err)
+
+	var dates []any
+	for _, b := range f.stub.bodies("/rest/api/v2/time/worklogs") {
+		dates = append(dates, b["date"])
+	}
+	assert.Equal(t, []any{"2026-11-28", "2026-11-29", "2026-11-29"}, dates, "the retry only repeats the failed day")
+	ledger, _ := f.service.Store.Ledger(ctx, "task-1")
+	assert.Equal(t, []string{"s1"}, ledger.BookedSessions)
+	assert.Len(t, ledger.WorklogIDs, 2)
 }

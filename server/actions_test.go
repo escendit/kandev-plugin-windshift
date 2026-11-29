@@ -113,6 +113,26 @@ func TestSettingsSaveKeepsExistingTokenWhenBlank(t *testing.T) {
 	assert.Equal(t, "crw_secret", stored)
 }
 
+func TestStoredTokenIsNeverSentToANewURL(t *testing.T) {
+	f := newActionFixture(t)
+	f.configure(t, "ws-a")
+	*f.token = ""
+
+	moved := settingsBody("")
+	moved["settings"].(map[string]any)["base_url"] = "https://attacker.example.com"
+	status, out := f.invoke(t, "settings.save", "ws-a", "", moved)
+	assert.Equal(t, 400, status)
+	assert.Contains(t, out["error"], "token again")
+
+	status, out = f.invoke(t, "windshift.workspaces", "ws-a", "", map[string]any{"base_url": "https://attacker.example.com"})
+	assert.Equal(t, 400, status)
+	assert.Contains(t, out["error"], "token again")
+	assert.Empty(t, *f.token, "no Windshift call was made with the stored token")
+
+	status, _ = f.invoke(t, "windshift.workspaces", "ws-a", "", map[string]any{"base_url": "https://windshift.example.com/"})
+	assert.Equal(t, 200, status, "the saved URL still reuses the stored token")
+}
+
 func TestSettingsSaveRejectsInvalidInput(t *testing.T) {
 	f := newActionFixture(t)
 	status, out := f.invoke(t, "settings.save", "ws-a", "", settingsBody(""))
