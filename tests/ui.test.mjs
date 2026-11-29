@@ -209,3 +209,21 @@ test("task panel shows action errors", async () => {
   assert.ok(textOf(renderer.root).includes("not configured"));
   assert.ok(button(renderer.root, "Retry"));
 });
+
+test("task panel lists items from the task's workspace, not the active one", async () => {
+  const { host, calls } = fakeHost({
+    "task.get": () => ({ link: null, workspace_id: "ws-task" }),
+    "items.list": () => ({ items: [{ id: 42, key: "WEB-12", title: "Fix login", url: "https://w/x" }], page: 1, total_pages: 1 }),
+    "task.link": () => ({ link: { item_key: "WEB-12", item_title: "Fix login", item_url: "https://w/x" } }),
+  });
+  const Panel = bundle.makeTaskPanel(host);
+  const renderer = await render(React.createElement(Panel, { taskId: "task-1", panelId: "p" }));
+  const lists = calls.filter((c) => c.key === "items.list");
+  assert.ok(lists.length > 0);
+  assert.ok(lists.every((c) => c.workspaceId === "ws-task"), "active workspace ws-a must not be used");
+
+  await act(async () => { button(renderer.root, "Link").props.onClick(); });
+  await settle();
+  assert.ok(textOf(renderer.root).includes("Fix login"));
+  assert.ok(button(renderer.root, "Unlink"));
+});

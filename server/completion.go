@@ -26,6 +26,16 @@ type CompletionService struct {
 	Store     Store
 	NewClient func(baseURL, token string) *WindshiftClient
 	Now       func() time.Time
+	// LockTask, when set, serializes work on one task; see taskLocks.
+	LockTask func(taskID string) (unlock func())
+}
+
+// lockTask holds the task's lock if one is configured.
+func (s *CompletionService) lockTask(taskID string) func() {
+	if s.LockTask == nil {
+		return func() {}
+	}
+	return s.LockTask(taskID)
 }
 
 // taskContext is everything needed to act on one linked task.
@@ -63,6 +73,9 @@ func (s *CompletionService) load(ctx context.Context, workspaceID, taskID string
 	if !found || token == "" {
 		return nil, ErrNotConfigured
 	}
+	if !link.MatchesSettings(workspaceID, settings) {
+		return nil, ErrNotLinked
+	}
 	ledger, err := s.Store.Ledger(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -87,6 +100,7 @@ func (s *CompletionService) HandleEvent(ctx context.Context, e *pluginsdk.Event)
 	if taskID == "" || workspaceID == "" {
 		return nil
 	}
+	defer s.lockTask(taskID)()
 	tc, err := s.load(ctx, workspaceID, taskID)
 	if errors.Is(err, ErrNotLinked) || errors.Is(err, ErrNotConfigured) {
 		return nil

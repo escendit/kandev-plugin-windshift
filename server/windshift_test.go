@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,7 +21,10 @@ type recordedRequest struct {
 func fakeWindshift(t *testing.T, routes map[string]func(w http.ResponseWriter)) (*WindshiftClient, *[]recordedRequest) {
 	t.Helper()
 	var calls []recordedRequest
+	var mu sync.Mutex // requests may arrive concurrently
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		rec := recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization")}
 		if raw, _ := io.ReadAll(r.Body); len(raw) > 0 {
 			require.NoError(t, json.Unmarshal(raw, &rec.Body))

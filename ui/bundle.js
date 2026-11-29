@@ -458,7 +458,9 @@ export function makeTaskPanel(host) {
   return function WindshiftTaskPanel({ taskId }) {
     const action = useAction(host);
     const [state, setState] = host.React.useState(null);
-    const workspaceId = host.context.getActiveWorkspaceId();
+    // The task's own workspace (from task.get), which can differ from the
+    // active one; the active workspace is only a fallback.
+    const workspaceId = (state && state.workspace_id) || host.context.getActiveWorkspaceId();
 
     const load = host.React.useCallback(async () => {
       const result = await action.run("task.get", { taskId });
@@ -470,12 +472,12 @@ export function makeTaskPanel(host) {
 
     async function linkItem(item) {
       const result = await action.run("task.link", { taskId, body: { item_id: item.id } });
-      if (result) setState({ link: result.link });
+      if (result) setState((prev) => ({ ...prev, link: result.link }));
     }
 
     if (!state && action.error) return h("div", { className: "p-3" }, h(ErrorBox, { message: action.error, onRetry: load }));
     if (!state) return h("p", { className: "p-3 text-sm" }, "Loading…");
-    if (state.link) return h("div", { className: "p-3" }, h(LinkedView, { taskId, link: state.link, onUnlinked: () => setState({ link: null }) }));
+    if (state.link) return h("div", { className: "p-3" }, h(LinkedView, { taskId, link: state.link, onUnlinked: () => setState((prev) => ({ ...prev, link: null })) }));
     return h(
       "div",
       { className: "grid gap-3 p-3" },

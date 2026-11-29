@@ -82,7 +82,8 @@ func (p *windshiftPlugin) linkFor(ctx context.Context, workspaceID string, itemI
 		return TaskLink{}, nil, badRequest("that item is not in the configured Windshift workspace")
 	}
 	return TaskLink{
-		WorkspaceID: workspaceID, ItemID: item.ID, ItemKey: item.Key, ItemTitle: item.Title,
+		WorkspaceID: workspaceID, BaseURL: settings.BaseURL, WindshiftWorkspaceID: settings.WindshiftWorkspaceID,
+		ItemID: item.ID, ItemKey: item.Key, ItemTitle: item.Title,
 		ItemURL: itemWebURL(settings.BaseURL, item.WorkspaceID, item.ID), TimeProjectID: item.TimeProjectID,
 	}, item, nil
 }
@@ -121,18 +122,28 @@ func (p *windshiftPlugin) itemsImport(ctx context.Context, actx pluginsdk.Verifi
 }
 
 func (p *windshiftPlugin) taskGet(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
-	link, found, err := p.store().Link(ctx, actx.TaskID)
+	store := p.store()
+	link, found, err := store.Link(ctx, actx.TaskID)
 	if err != nil {
 		return nil, err
 	}
-	if !found || link.WorkspaceID != actx.WorkspaceID {
-		return map[string]any{"link": nil}, nil
-	}
-	ledger, err := p.store().Ledger(ctx, actx.TaskID)
+	settings, _, err := store.LoadSettings(ctx, actx.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"link": link, "booked_sessions": len(ledger.BookedSessions), "worklogs": len(ledger.WorklogIDs)}, nil
+	// workspace_id is the task's own workspace, verified by Kandev; the task
+	// panel lists items from it rather than from the active workspace.
+	if !found || !link.MatchesSettings(actx.WorkspaceID, settings) {
+		return map[string]any{"link": nil, "workspace_id": actx.WorkspaceID}, nil
+	}
+	ledger, err := store.Ledger(ctx, actx.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"link": link, "workspace_id": actx.WorkspaceID,
+		"booked_sessions": len(ledger.BookedSessions), "worklogs": len(ledger.WorklogIDs),
+	}, nil
 }
 
 func (p *windshiftPlugin) taskLink(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
@@ -197,6 +208,7 @@ func (p *windshiftPlugin) taskClose(ctx context.Context, actx pluginsdk.Verified
 		return nil, err
 	}
 	svc := p.completion()
+	defer svc.lockTask(actx.TaskID)()
 	tc, err := svc.load(ctx, actx.WorkspaceID, actx.TaskID)
 	if err != nil {
 		return nil, err
@@ -210,6 +222,7 @@ func (p *windshiftPlugin) taskClose(ctx context.Context, actx pluginsdk.Verified
 
 func (p *windshiftPlugin) taskBook(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
 	svc := p.completion()
+	defer svc.lockTask(actx.TaskID)()
 	tc, err := svc.load(ctx, actx.WorkspaceID, actx.TaskID)
 	if err != nil {
 		return nil, err

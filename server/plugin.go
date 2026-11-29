@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/kdlbs/kandev/pluginsdk"
@@ -14,6 +15,46 @@ type windshiftPlugin struct {
 	pluginsdk.UnimplementedPlugin
 	newClient func(baseURL, token string) *WindshiftClient
 	now       func() time.Time
+	taskLocks taskLocks
+}
+
+// taskLocks serializes work on one task. Closing and booking read the task
+// ledger, call Windshift, then save the ledger; without the lock, two
+// simultaneous requests (or a request and a completion event) would both
+// see the same unbooked sessions and book them twice.
+type taskLocks struct {
+	mu    sync.Mutex
+	locks map[string]*taskLock
+}
+
+type taskLock struct {
+	sync.Mutex
+	users int
+}
+
+// lock blocks until the task is free and returns its unlock function.
+func (l *taskLocks) lock(taskID string) func() {
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = map[string]*taskLock{}
+	}
+	tl := l.locks[taskID]
+	if tl == nil {
+		tl = &taskLock{}
+		l.locks[taskID] = tl
+	}
+	tl.users++
+	l.mu.Unlock()
+
+	tl.Lock()
+	return func() {
+		tl.Unlock()
+		l.mu.Lock()
+		if tl.users--; tl.users == 0 {
+			delete(l.locks, taskID)
+		}
+		l.mu.Unlock()
+	}
 }
 
 var (
@@ -31,7 +72,7 @@ func newWindshiftPlugin() *windshiftPlugin {
 func (p *windshiftPlugin) store() Store { return Store{Host: p.Host()} }
 
 func (p *windshiftPlugin) completion() *CompletionService {
-	return &CompletionService{Store: p.store(), NewClient: p.newClient, Now: p.now}
+	return &CompletionService{Store: p.store(), NewClient: p.newClient, Now: p.now, LockTask: p.taskLocks.lock}
 }
 
 // OnEvent handles task.state_changed deliveries. A returned error asks

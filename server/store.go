@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kdlbs/kandev/pluginsdk"
@@ -87,7 +88,8 @@ func (s WorkspaceSettings) Validate() error {
 	if s.RoundingMode != RoundUp && s.RoundingMode != RoundNearest {
 		return fmt.Errorf("rounding direction must be %q or %q", RoundUp, RoundNearest)
 	}
-	if _, err := time.LoadLocation(s.Timezone); err != nil || s.Timezone == "" {
+	// "Local" would mean the plugin server's zone, not the user's.
+	if _, err := time.LoadLocation(s.Timezone); err != nil || s.Timezone == "" || s.Timezone == "Local" {
 		return fmt.Errorf("unknown timezone %q", s.Timezone)
 	}
 	return nil
@@ -98,7 +100,8 @@ func validateBaseURL(raw string) error {
 	if err != nil || u.Host == "" {
 		return errors.New("enter the Windshift URL, for example https://windshift.example.com")
 	}
-	if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+	// A bare "?" or "#" parses as empty but would end up in every API URL.
+	if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") || u.User != nil {
 		return errors.New("the Windshift URL must be the instance origin without a path")
 	}
 	host := u.Hostname()
@@ -114,14 +117,25 @@ func (s WorkspaceSettings) Rounding() Rounding {
 	return Rounding{Enabled: s.RoundingEnabled, IncrementMinutes: s.RoundingIncrement, Mode: s.RoundingMode}
 }
 
-// TaskLink connects a Kandev task to a Windshift item.
+// TaskLink connects a Kandev task to a Windshift item. BaseURL and
+// WindshiftWorkspaceID record where the item lives: item IDs are only
+// meaningful on the instance they came from.
 type TaskLink struct {
-	WorkspaceID   string `json:"workspace_id"`
-	ItemID        int    `json:"item_id"`
-	ItemKey       string `json:"item_key"`
-	ItemTitle     string `json:"item_title"`
-	ItemURL       string `json:"item_url"`
-	TimeProjectID int    `json:"time_project_id"`
+	WorkspaceID          string `json:"workspace_id"`
+	BaseURL              string `json:"base_url"`
+	WindshiftWorkspaceID int    `json:"windshift_workspace_id"`
+	ItemID               int    `json:"item_id"`
+	ItemKey              string `json:"item_key"`
+	ItemTitle            string `json:"item_title"`
+	ItemURL              string `json:"item_url"`
+	TimeProjectID        int    `json:"time_project_id"`
+}
+
+// MatchesSettings reports whether the link still points into the Kandev
+// workspace's configured Windshift instance and workspace. After the
+// connection is changed, an old item ID could name a different item.
+func (l TaskLink) MatchesSettings(workspaceID string, s WorkspaceSettings) bool {
+	return l.WorkspaceID == workspaceID && l.BaseURL == s.BaseURL && l.WindshiftWorkspaceID == s.WindshiftWorkspaceID
 }
 
 // Ledger records what was already done for a task, so duplicate event

@@ -93,7 +93,7 @@ func newCompletionFixture(t *testing.T, mutate func(*WorkspaceSettings)) *comple
 	}
 	require.NoError(t, store.SaveSettings(ctx, "ws-a", settings))
 	require.NoError(t, store.SaveToken(ctx, "ws-a", "crw_test"))
-	require.NoError(t, store.SaveLink(ctx, "task-1", TaskLink{WorkspaceID: "ws-a", ItemID: 42, ItemKey: "WEB-12", ItemTitle: "Fix login", TimeProjectID: 4}))
+	require.NoError(t, store.SaveLink(ctx, "task-1", TaskLink{WorkspaceID: "ws-a", BaseURL: "https://windshift.example.com", WindshiftWorkspaceID: 7, ItemID: 42, ItemKey: "WEB-12", ItemTitle: "Fix login", TimeProjectID: 4}))
 	host.tasks["task-1"] = &pluginsdk.Task{ID: "task-1", WorkspaceID: "ws-a", Title: "Kandev: fix login", State: "COMPLETED"}
 	host.sessions = []pluginsdk.Session{session("s1", "task-1", "2026-11-29T08:00:00Z", "2026-11-29T08:50:00Z")}
 
@@ -236,7 +236,7 @@ func TestCompletionRetryDoesNotRepeatTheComment(t *testing.T) {
 
 func TestCompletionWithoutTimeProjectFails(t *testing.T) {
 	f := newCompletionFixture(t, func(s *WorkspaceSettings) { s.AutoClose = false })
-	require.NoError(t, f.service.Store.SaveLink(context.Background(), "task-1", TaskLink{WorkspaceID: "ws-a", ItemID: 42, ItemKey: "WEB-12"}))
+	require.NoError(t, f.service.Store.SaveLink(context.Background(), "task-1", TaskLink{WorkspaceID: "ws-a", BaseURL: "https://windshift.example.com", WindshiftWorkspaceID: 7, ItemID: 42, ItemKey: "WEB-12"}))
 	err := f.service.HandleEvent(context.Background(), completedEvent("e"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "time project")
@@ -291,4 +291,18 @@ func TestManualBookingRetryDoesNotDuplicateWorklogs(t *testing.T) {
 	ledger, _ := f.service.Store.Ledger(ctx, "task-1")
 	assert.Equal(t, []string{"s1"}, ledger.BookedSessions)
 	assert.Len(t, ledger.WorklogIDs, 2)
+}
+
+func TestCompletionIgnoresLinksFromAPreviousConnection(t *testing.T) {
+	ctx := context.Background()
+	for name, mutate := range map[string]func(*WorkspaceSettings){
+		"another instance":  func(s *WorkspaceSettings) { s.BaseURL = "https://other.example.com" },
+		"another workspace": func(s *WorkspaceSettings) { s.WindshiftWorkspaceID = 8 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCompletionFixture(t, mutate)
+			require.NoError(t, f.service.HandleEvent(ctx, completedEvent("evt-1")))
+			assert.Empty(t, f.stub.paths(), "item 42 may be a different item now; nothing is closed or booked")
+		})
+	}
 }

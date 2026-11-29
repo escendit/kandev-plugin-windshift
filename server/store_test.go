@@ -37,6 +37,10 @@ func TestSettingsValidation(t *testing.T) {
 		"bad increment":     func(s *WorkspaceSettings) { s.RoundingIncrement = 7 },
 		"bad mode":          func(s *WorkspaceSettings) { s.RoundingMode = "down" },
 		"bad timezone":      func(s *WorkspaceSettings) { s.Timezone = "Mars/Base" },
+		"server timezone":   func(s *WorkspaceSettings) { s.Timezone = "Local" },
+		"empty query":       func(s *WorkspaceSettings) { s.BaseURL = "https://windshift.example.com/?" },
+		"empty fragment":    func(s *WorkspaceSettings) { s.BaseURL = "https://windshift.example.com#" },
+		"credentials":       func(s *WorkspaceSettings) { s.BaseURL = "https://u:p@windshift.example.com" },
 		"turns not yet":     func(s *WorkspaceSettings) { s.TimeSource = TimeSourceTurns },
 		"unknown source":    func(s *WorkspaceSettings) { s.TimeSource = "guess" },
 	}

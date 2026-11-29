@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -281,4 +282,31 @@ func mustJSON(t *testing.T, v any) string {
 	raw, err := json.Marshal(v)
 	require.NoError(t, err)
 	return string(raw)
+}
+
+func TestConcurrentBookingBooksOnce(t *testing.T) {
+	f := newActionFixture(t)
+	f.configure(t, "ws-a")
+	f.host.tasks["task-1"] = &pluginsdk.Task{ID: "task-1", WorkspaceID: "ws-a", Title: "Kandev: fix login"}
+	f.host.sessions = []pluginsdk.Session{session("s1", "task-1", "2026-11-29T08:00:00Z", "2026-11-29T08:20:00Z")}
+	status, out := f.invoke(t, "task.link", "ws-a", "task-1", map[string]any{"item_id": 42})
+	require.Equal(t, 200, status, out)
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f.invoke(t, "task.book", "ws-a", "task-1", nil)
+		}()
+	}
+	wg.Wait()
+
+	worklogs := 0
+	for _, c := range *f.calls {
+		if c.Path == "/rest/api/v2/time/worklogs" {
+			worklogs++
+		}
+	}
+	assert.Equal(t, 1, worklogs, "simultaneous bookings must not book the same session twice")
 }
