@@ -38,7 +38,12 @@ func (c *WindshiftClient) url(path string) string { return c.base + apiPrefix + 
 
 // ItemWebURL is the item's page in the Windshift web app.
 func (c *WindshiftClient) ItemWebURL(workspaceID, itemID int) string {
-	return fmt.Sprintf("%s/workspaces/%d/items/%d", c.base, workspaceID, itemID)
+	return itemWebURL(c.base, workspaceID, itemID)
+}
+
+// itemWebURL is an item's page under a Windshift instance origin.
+func itemWebURL(baseURL string, workspaceID, itemID int) string {
+	return fmt.Sprintf("%s/workspaces/%d/items/%d", strings.TrimRight(baseURL, "/"), workspaceID, itemID)
 }
 
 // APIError is a non-2xx Windshift response. It never contains the token.
@@ -140,6 +145,7 @@ type Item struct {
 	TimeProjectID int
 	Key           string
 	Title         string
+	Description   string
 	StatusName    string
 	Done          bool
 }
@@ -150,12 +156,16 @@ type rawItem struct {
 	TimeProjectID *int    `json:"time_project_id"`
 	Key           string  `json:"key"`
 	Title         string  `json:"title"`
+	Description   string  `json:"description"`
 	StatusName    string  `json:"status_name"`
 	CompletedAt   *string `json:"completed_at"`
 }
 
 func (r rawItem) item() Item {
-	it := Item{ID: r.ID, WorkspaceID: r.WorkspaceID, Key: r.Key, Title: r.Title, StatusName: r.StatusName, Done: r.CompletedAt != nil}
+	it := Item{
+		ID: r.ID, WorkspaceID: r.WorkspaceID, Key: r.Key, Title: r.Title, Description: r.Description,
+		StatusName: r.StatusName, Done: r.CompletedAt != nil,
+	}
 	if r.TimeProjectID != nil {
 		it.TimeProjectID = *r.TimeProjectID
 	}
@@ -307,9 +317,9 @@ func (c *WindshiftClient) CreateWorklog(ctx context.Context, r WorklogRequest) (
 
 // Workspace is a Windshift workspace.
 type Workspace struct {
-	ID   int
-	Key  string
-	Name string
+	ID   int    `json:"id"`
+	Key  string `json:"key"`
+	Name string `json:"name"`
 }
 
 // ListWorkspaces returns active, non-template workspaces visible to the token.
@@ -337,8 +347,8 @@ func (c *WindshiftClient) ListWorkspaces(ctx context.Context) ([]Workspace, erro
 
 // TimeProject is a Windshift time-tracking project.
 type TimeProject struct {
-	ID   int
-	Name string
+	ID   int    `json:"id"`
+	Name string `json:"name"`
 }
 
 // ListTimeProjects returns active time projects of a workspace.
@@ -360,4 +370,22 @@ func (c *WindshiftClient) ListTimeProjects(ctx context.Context, workspaceID int)
 		}
 	}
 	return result, nil
+}
+
+// Status is a workspace status, used to pick the auto-close target.
+type Status struct {
+	ID         int    `json:"id"`
+	Name       string `json:"name"`
+	BuiltinKey string `json:"builtin_key"`
+}
+
+// ListStatuses returns a workspace's statuses.
+func (c *WindshiftClient) ListStatuses(ctx context.Context, workspaceID int) ([]Status, error) {
+	var out struct {
+		Data []Status `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/workspaces/%d/statuses", workspaceID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Data, nil
 }

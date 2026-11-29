@@ -1,0 +1,246 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/kdlbs/kandev/pluginsdk"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type actionFixture struct {
+	host   *fakeHost
+	plugin *windshiftPlugin
+	calls  *[]recordedRequest
+	token  *string
+}
+
+func newActionFixture(t *testing.T) *actionFixture {
+	host := newFakeHost(t)
+	routes := map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/workspaces": reply(200, `{"data":[{"id":7,"key":"WEB","name":"Web","active":true}]}`),
+		"GET /rest/api/v2/items": reply(200, `{"data":[{"id":42,"key":"WEB-12","title":"Fix login","status_name":"Open","workspace_id":7}],
+			"pagination":{"page":1,"page_size":50,"total_items":1,"total_pages":1}}`),
+		"GET /rest/api/v2/items/42": reply(200, `{"data":{"id":42,"key":"WEB-12","title":"Fix login","workspace_id":7,"time_project_id":4,
+			"description":"Users cannot log in."}}`),
+		"GET /rest/api/v2/items/42/available-transitions": reply(200, `{"data":{"current_status":"Open","available_transitions":[
+			{"id":1,"name":"Open","builtin_key":"open","value":"open"},{"id":9,"name":"Done","builtin_key":"done","value":"done"}]}}`),
+		"POST /rest/api/v2/items/42/transition":       reply(200, `{"data":{"no_op":false}}`),
+		"POST /rest/api/v2/items/42/comments":         reply(201, `{"data":{"id":1}}`),
+		"POST /rest/api/v2/time/worklogs":             reply(201, `{"data":{"id":77}}`),
+		"GET /rest/api/v2/workspaces/7/time-projects": reply(200, `{"data":[{"id":4,"name":"Acme","status":"Active"}]}`),
+		"GET /rest/api/v2/workspaces/7/statuses":      reply(200, `{"data":[{"id":1,"name":"Open","builtin_key":"open"},{"id":9,"name":"Done","builtin_key":"done"}]}`),
+	}
+	client, calls := fakeWindshift(t, routes)
+	var usedToken string
+	plugin := newWindshiftPlugin()
+	plugin.newClient = func(base, token string) *WindshiftClient {
+		usedToken = token
+		return client
+	}
+	plugin.now = func() time.Time { return time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC) }
+	plugin.SetHost(host)
+	return &actionFixture{host: host, plugin: plugin, calls: calls, token: &usedToken}
+}
+
+func (f *actionFixture) invoke(t *testing.T, key, workspaceID, taskID string, body any) (int, map[string]any) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	resp, err := f.plugin.HandleAction(context.Background(), &pluginsdk.PluginActionRequest{
+		ActionKey: key,
+		Context:   pluginsdk.VerifiedActionContext{ActorID: "user-1", WorkspaceID: workspaceID, TaskID: taskID},
+		Body:      raw,
+	})
+	require.NoError(t, err)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(resp.Body, &out))
+	status := resp.Status
+	if status == 0 {
+		status = 200
+	}
+	return status, out
+}
+
+func settingsBody(token string) map[string]any {
+	return map[string]any{
+		"token": token,
+		"settings": map[string]any{
+			"base_url": "https://windshift.example.com", "windshift_workspace_id": 7, "windshift_workspace_name": "Web",
+			"auto_close": true, "comment_on_close": true, "auto_book_time": true, "time_source": "sessions",
+			"rounding_enabled": true, "rounding_increment": 30, "rounding_mode": "up", "timezone": "Europe/Zurich",
+		},
+	}
+}
+
+func (f *actionFixture) configure(t *testing.T, workspaceID string) {
+	status, out := f.invoke(t, "settings.save", workspaceID, "", settingsBody("crw_secret"))
+	require.Equal(t, 200, status, out)
+}
+
+func TestSettingsSaveProbesTokenAndNeverReturnsIt(t *testing.T) {
+	f := newActionFixture(t)
+	f.configure(t, "ws-a")
+	assert.Equal(t, "crw_secret", *f.token, "the token is probed before saving")
+
+	status, out := f.invoke(t, "settings.get", "ws-a", "", nil)
+	assert.Equal(t, 200, status)
+	assert.Equal(t, true, out["configured"])
+	assert.Equal(t, true, out["token_set"])
+	assert.NotContains(t, mustJSON(t, out), "crw_secret")
+	settings := out["settings"].(map[string]any)
+	assert.Equal(t, "https://windshift.example.com", settings["base_url"])
+	assert.Equal(t, float64(30), settings["rounding_increment"])
+
+	status, out = f.invoke(t, "settings.get", "ws-b", "", nil)
+	assert.Equal(t, 200, status)
+	assert.Equal(t, false, out["configured"], "another workspace sees nothing")
+	assert.Equal(t, float64(30), out["settings"].(map[string]any)["rounding_increment"], "defaults are returned")
+}
+
+func TestSettingsSaveKeepsExistingTokenWhenBlank(t *testing.T) {
+	f := newActionFixture(t)
+	f.configure(t, "ws-a")
+	*f.token = ""
+	status, _ := f.invoke(t, "settings.save", "ws-a", "", settingsBody(""))
+	require.Equal(t, 200, status)
+	assert.Equal(t, "crw_secret", *f.token, "the stored token is reused for the probe")
+	stored, _ := Store{Host: f.host}.Token(context.Background(), "ws-a")
+	assert.Equal(t, "crw_secret", stored)
+}
+
+func TestSettingsSaveRejectsInvalidInput(t *testing.T) {
+	f := newActionFixture(t)
+	status, out := f.invoke(t, "settings.save", "ws-a", "", settingsBody(""))
+	assert.Equal(t, 400, status)
+	assert.Contains(t, out["error"], "token")
+
+	bad := settingsBody("crw_x")
+	bad["settings"].(map[string]any)["rounding_increment"] = 7
+	status, out = f.invoke(t, "settings.save", "ws-a", "", bad)
+	assert.Equal(t, 400, status)
+	assert.Contains(t, out["error"], "increment")
+
+	_, found, _ := Store{Host: f.host}.LoadSettings(context.Background(), "ws-a")
+	assert.False(t, found, "nothing is stored after a rejected save")
+}
+
+func TestSettingsDisconnect(t *testing.T) {
+	f := newActionFixture(t)
+	f.configure(t, "ws-a")
+	status, _ := f.invoke(t, "settings.disconnect", "ws-a", "", nil)
+	assert.Equal(t, 200, status)
+	_, out := f.invoke(t, "settings.get", "ws-a", "", nil)
+	assert.Equal(t, false, out["configured"])
+}
+
+func TestLookupActionsUseFormCredentialsBeforeSaving(t *testing.T) {
+	f := newActionFixture(t)
+	status, out := f.invoke(t, "windshift.workspaces", "ws-a", "", map[string]any{"base_url": "https://windshift.example.com", "token": "crw_new"})
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, "crw_new", *f.token)
+	assert.Equal(t, "Web", out["workspaces"].([]any)[0].(map[string]any)["name"])
+
+	f.configure(t, "ws-a")
+	status, out = f.invoke(t, "windshift.statuses", "ws-a", "", nil)
+	require.Equal(t, 200, status, out)
+	assert.Len(t, out["statuses"], 2)
+	status, out = f.invoke(t, "windshift.time_projects", "ws-a", "", nil)
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, "Acme", out["time_projects"].([]any)[0].(map[string]any)["name"])
+}
+
+func TestItemsListLinkCloseAndBook(t *testing.T) {
+	f := newActionFixture(t)
+	f.configure(t, "ws-a")
+	f.host.tasks["task-1"] = &pluginsdk.Task{ID: "task-1", WorkspaceID: "ws-a", Title: "Kandev: fix login"}
+	f.host.sessions = []pluginsdk.Session{session("s1", "task-1", "2026-11-29T08:00:00Z", "2026-11-29T08:20:00Z")}
+
+	status, out := f.invoke(t, "items.list", "ws-a", "", map[string]any{"search": "login", "page": 1})
+	require.Equal(t, 200, status, out)
+	items := out["items"].([]any)
+	require.Len(t, items, 1)
+	assert.Equal(t, "https://windshift.example.com/workspaces/7/items/42", items[0].(map[string]any)["url"])
+
+	status, out = f.invoke(t, "task.get", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status)
+	assert.Nil(t, out["link"])
+
+	status, out = f.invoke(t, "task.link", "ws-a", "task-1", map[string]any{"item_id": 42})
+	require.Equal(t, 200, status, out)
+	link := out["link"].(map[string]any)
+	assert.Equal(t, "WEB-12", link["item_key"])
+	assert.Equal(t, float64(4), link["time_project_id"])
+
+	status, out = f.invoke(t, "task.transitions", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status, out)
+	assert.Len(t, out["options"], 1, "the current status is excluded")
+
+	status, out = f.invoke(t, "task.close", "ws-a", "task-1", map[string]any{"status_id": 9, "comment": "Shipped"})
+	require.Equal(t, 200, status, out)
+
+	status, out = f.invoke(t, "task.book", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, float64(30), out["minutes"])
+
+	status, out = f.invoke(t, "task.book", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, float64(0), out["minutes"], "already booked")
+
+	var writes []string
+	for _, c := range *f.calls {
+		if c.Method == http.MethodPost {
+			writes = append(writes, c.Path)
+		}
+	}
+	assert.Equal(t, []string{"/rest/api/v2/items/42/comments", "/rest/api/v2/items/42/transition", "/rest/api/v2/time/worklogs"}, writes)
+
+	status, _ = f.invoke(t, "task.unlink", "ws-a", "task-1", nil)
+	assert.Equal(t, 200, status)
+	status, out = f.invoke(t, "task.close", "ws-a", "task-1", map[string]any{"status_id": 9})
+	assert.Equal(t, 409, status)
+	assert.Contains(t, out["error"], "not linked")
+}
+
+func TestItemsImportCreatesLinkedTask(t *testing.T) {
+	f := newActionFixture(t)
+	f.configure(t, "ws-a")
+	status, out := f.invoke(t, "items.import", "ws-a", "", map[string]any{"item_id": 42})
+	require.Equal(t, 200, status, out)
+
+	require.Len(t, f.host.created, 1)
+	created := f.host.created[0]
+	assert.Equal(t, "ws-a", created.WorkspaceID)
+	assert.Equal(t, "WEB-12: Fix login", created.Title)
+	assert.Contains(t, created.Description, "Users cannot log in.")
+	assert.Contains(t, created.Description, "https://windshift.example.com/workspaces/7/items/42")
+	assert.EqualValues(t, 42, created.Metadata["windshift_item_id"])
+
+	taskID := out["task_id"].(string)
+	link, found, _ := Store{Host: f.host}.Link(context.Background(), taskID)
+	assert.True(t, found)
+	assert.Equal(t, 42, link.ItemID)
+}
+
+func TestActionErrors(t *testing.T) {
+	f := newActionFixture(t)
+	status, _ := f.invoke(t, "nope", "ws-a", "", nil)
+	assert.Equal(t, 404, status)
+
+	status, out := f.invoke(t, "items.list", "ws-a", "", nil)
+	assert.Equal(t, 409, status)
+	assert.Contains(t, out["error"], "not configured")
+
+	status, _ = f.invoke(t, "task.get", "ws-a", "", nil)
+	assert.Equal(t, 400, status, "task actions need a task")
+}
+
+func mustJSON(t *testing.T, v any) string {
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	return string(raw)
+}
