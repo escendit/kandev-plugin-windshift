@@ -31,6 +31,7 @@ const (
 	linkKey             = "windshift_link"
 	ledgerKey           = "windshift_ledger"
 	maxProcessedEvents  = 50
+	maxCompletedSteps   = 200
 )
 
 var allowedIncrements = []int{5, 10, 15, 30, 60}
@@ -129,6 +130,18 @@ type Ledger struct {
 	ProcessedEvents []string `json:"processed_events"`
 	BookedSessions  []string `json:"booked_sessions"`
 	WorklogIDs      []int    `json:"worklog_ids"`
+	CompletedSteps  []string `json:"completed_steps"`
+}
+
+// MarkStep records a finished side effect, keeping only recent steps.
+func (l *Ledger) MarkStep(key string) {
+	if slices.Contains(l.CompletedSteps, key) {
+		return
+	}
+	l.CompletedSteps = append(l.CompletedSteps, key)
+	if extra := len(l.CompletedSteps) - maxCompletedSteps; extra > 0 {
+		l.CompletedSteps = l.CompletedSteps[extra:]
+	}
 }
 
 // Processed reports whether an event id was already handled.
