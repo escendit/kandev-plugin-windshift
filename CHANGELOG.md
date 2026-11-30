@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0] - 2026-11-30
+
+### Changed
+
+- feat: richer Windshift item browser with header, search, filters, sort and item rows (#28) (5023162)
+- feat: add a per-workspace Windshift enable toggle (#25) (d8ec2b2)
+
+
 ## [0.3.0] - 2026-11-30
 
 ### Changed
