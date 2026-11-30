@@ -333,11 +333,13 @@ func (s *CompletionService) timeProject(ctx context.Context, tc *taskContext) (i
 	if tc.link.TimeProjectID > 0 {
 		return tc.link.TimeProjectID, nil
 	}
-	if tc.settings.DefaultTimeProjectID > 0 {
-		return tc.settings.DefaultTimeProjectID, nil
-	}
+	// The item's own or inherited project comes before the default: links
+	// saved before inherited projects were read have none recorded.
 	if item, err := tc.client.GetItem(ctx, tc.link.ItemID); err == nil && item.TimeProjectID > 0 {
 		return item.TimeProjectID, nil
+	}
+	if tc.settings.DefaultTimeProjectID > 0 {
+		return tc.settings.DefaultTimeProjectID, nil
 	}
 	return 0, fmt.Errorf("no Windshift time project for %s: set a default time project in the workspace settings", tc.link.ItemKey)
 }

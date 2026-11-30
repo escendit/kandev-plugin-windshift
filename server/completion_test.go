@@ -20,6 +20,8 @@ type windshiftStub struct {
 	// zero never fails.
 	failWorklogsFrom int
 	worklogPosts     int
+	// item is the GET /items/42 response body; empty answers 404.
+	item string
 }
 
 // newWindshiftStub serves the routes a completion uses. The route map is read
@@ -32,6 +34,13 @@ func newWindshiftStub(t *testing.T) *windshiftStub {
 			{"id":5,"name":"Review","builtin_key":"","value":"review"},
 			{"id":9,"name":"Done","builtin_key":"done","value":"done"}]}}`),
 		"POST /rest/api/v2/items/42/comments": reply(201, `{"data":{"id":1}}`),
+		"GET /rest/api/v2/items/42": func(w http.ResponseWriter) {
+			if stub.item == "" {
+				reply(404, `{"error":{"code":"not_found","message":"no item"}}`)(w)
+				return
+			}
+			reply(200, stub.item)(w)
+		},
 		"POST /rest/api/v2/time/worklogs": func(w http.ResponseWriter) {
 			stub.worklogPosts++
 			if stub.failWorklogsFrom > 0 && stub.worklogPosts >= stub.failWorklogsFrom {
@@ -240,6 +249,25 @@ func TestCompletionWithoutTimeProjectFails(t *testing.T) {
 	err := f.service.HandleEvent(context.Background(), completedEvent("e"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "time project")
+}
+
+func TestCompletionBooksOnTheItemsInheritedTimeProject(t *testing.T) {
+	for name, defaultProject := range map[string]int{"no default": 0, "default set": 8} {
+		t.Run(name, func(t *testing.T) {
+			f := newCompletionFixture(t, func(s *WorkspaceSettings) {
+				s.AutoClose = false
+				s.DefaultTimeProjectID = defaultProject
+			})
+			// A link saved before inherited projects were read has no project.
+			require.NoError(t, f.service.Store.SaveLink(context.Background(), "task-1", TaskLink{WorkspaceID: "ws-a", BaseURL: "https://windshift.example.com", WindshiftWorkspaceID: 7, ItemID: 42, ItemKey: "WEB-12"}))
+			f.stub.item = `{"data":{"id":42,"workspace_id":7,"key":"WEB-12","time_project_id":null,"effective_project_id":3}}`
+
+			require.NoError(t, f.service.HandleEvent(context.Background(), completedEvent("e")))
+			worklogs := f.stub.bodies("/rest/api/v2/time/worklogs")
+			require.Len(t, worklogs, 1)
+			assert.Equal(t, float64(3), worklogs[0]["project_id"])
+		})
+	}
 }
 
 func TestManualBookingLeavesRunningSessionsForLater(t *testing.T) {
