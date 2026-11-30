@@ -146,11 +146,12 @@ func TestLedgerBoundsProcessedEvents(t *testing.T) {
 	assert.Len(t, l.ProcessedEvents, maxProcessedEvents)
 }
 
-func TestLedgerUnmarkStep(t *testing.T) {
+func TestLedgerUnmarkStepsWithPrefix(t *testing.T) {
 	var l Ledger
-	l.MarkStep("a")
+	l.MarkStep("a:1")
 	l.MarkStep("b")
-	l.UnmarkStep("a")
-	l.UnmarkStep("missing")
+	l.MarkStep("a:2")
+	assert.True(t, l.UnmarkStepsWithPrefix("a:"))
+	assert.False(t, l.UnmarkStepsWithPrefix("missing"))
 	assert.Equal(t, []string{"b"}, l.CompletedSteps)
 }

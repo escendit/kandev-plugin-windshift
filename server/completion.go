@@ -162,14 +162,16 @@ func (s *CompletionService) step(ctx context.Context, tc *taskContext, key strin
 }
 
 // closeKeys names the ledger steps of one close. An empty Transition key
-// runs the transition every time without recording it. With
-// ForgetCommentOnSuccess, the comment step is cleared once the item is
-// closed, so only a retry after a failed transition skips the comment.
+// runs the transition every time without recording it.
 type closeKeys struct {
-	Comment                string
-	Transition             string
-	ForgetCommentOnSuccess bool
+	Comment    string
+	Transition string
 }
+
+// manualCommentPrefix starts the comment keys of manual closes. They are all
+// cleared once any close succeeds, so only a retry after a failed transition
+// skips a comment, and a later close with the same text posts it again.
+const manualCommentPrefix = "manual-close:comment:"
 
 // eventCloseKeys are the steps of an auto-close; redelivery of the same
 // event skips both.
@@ -182,7 +184,7 @@ func eventCloseKeys(eventID string) closeKeys {
 // failed transition does not post the comment again.
 func manualCloseKeys(itemID int, comment string) closeKeys {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\n%s", itemID, strings.TrimSpace(comment))))
-	return closeKeys{Comment: "manual-close:comment:" + hex.EncodeToString(sum[:8]), ForgetCommentOnSuccess: true}
+	return closeKeys{Comment: manualCommentPrefix + hex.EncodeToString(sum[:8])}
 }
 
 // closeItem posts an optional comment, then moves the item to statusID, or
@@ -220,8 +222,7 @@ func (s *CompletionService) closeItem(ctx context.Context, tc *taskContext, stat
 	if err != nil {
 		return fmt.Errorf("closing %s: %w", tc.link.ItemKey, err)
 	}
-	if comment != "" && keys.ForgetCommentOnSuccess {
-		tc.ledger.UnmarkStep(keys.Comment)
+	if tc.ledger.UnmarkStepsWithPrefix(manualCommentPrefix) {
 		return s.Store.SaveLedger(ctx, tc.taskID, tc.ledger)
 	}
 	return nil

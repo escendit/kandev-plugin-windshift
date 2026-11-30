@@ -1,6 +1,8 @@
 package main
 
 import (
+	"math"
+	"math/rand"
 	"testing"
 	"time"
 
@@ -187,4 +189,37 @@ func TestPlanWorklogsIgnoresEmptyAndInvertedIntervals(t *testing.T) {
 	assert.Empty(t, PlanWorklogs([]Interval{
 		{Start: at(t, loc, "2026-11-29 10:00"), End: at(t, loc, "2026-11-29 09:00")},
 	}, loc, Rounding{}))
+}
+
+// TestPlanWorklogsInvariants checks random plans, including days around DST
+// changes: entries fit in their day, add up to the rounded total, and do not
+// depend on the order of the intervals.
+func TestPlanWorklogsInvariants(t *testing.T) {
+	rnd := rand.New(rand.NewSource(1))
+	zones := []string{"UTC", "Europe/Zurich", "America/New_York", "Australia/Lord_Howe", "Asia/Kathmandu"}
+	for iter := 0; iter < 2000; iter++ {
+		loc, err := time.LoadLocation(zones[rnd.Intn(len(zones))])
+		require.NoError(t, err)
+		base := []time.Time{
+			time.Date(2026, 3, 29, 0, 0, 0, 0, loc),
+			time.Date(2026, 4, 5, 0, 0, 0, 0, loc),
+			time.Date(2026, 10, 25, 0, 0, 0, 0, loc),
+			time.Date(2026, 11, 1, 0, 0, 0, 0, loc),
+		}[rnd.Intn(4)]
+		var intervals []Interval
+		for i := 0; i < 1+rnd.Intn(8); i++ {
+			start := base.Add(time.Duration(rnd.Int63n(int64(36 * time.Hour))))
+			intervals = append(intervals, Interval{Start: start, End: start.Add(time.Duration(rnd.Int63n(int64(30 * time.Hour))))})
+		}
+		r := Rounding{Enabled: rnd.Intn(2) == 0, IncrementMinutes: []int{15, 30, 60}[rnd.Intn(3)], Mode: []RoundingMode{RoundUp, RoundNearest}[rnd.Intn(2)]}
+
+		raw := 0
+		for _, d := range bucketByDay(intervals, loc) {
+			raw += int(math.Round(d.seconds / 60))
+		}
+		entries := PlanWorklogs(intervals, loc, r)
+		assertInsideDays(t, entries, r.Apply(raw))
+		rnd.Shuffle(len(intervals), func(i, j int) { intervals[i], intervals[j] = intervals[j], intervals[i] })
+		require.Equal(t, entries, PlanWorklogs(intervals, loc, r), "%v in %v", intervals, loc)
+	}
 }
