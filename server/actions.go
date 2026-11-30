@@ -47,6 +47,7 @@ func (p *windshiftPlugin) actions() map[string]actionFunc {
 		"windshift.time_projects": p.windshiftTimeProjects,
 		"items.list":              p.itemsList,
 		"items.import":            p.itemsImport,
+		"items.facets":            p.itemsFacets,
 		"task.get":                p.taskGet,
 		"task.link":               p.taskLink,
 		"task.unlink":             p.taskUnlink,
@@ -236,6 +237,7 @@ func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.Verif
 	if err := store.SaveSettings(ctx, actx.WorkspaceID, in.Settings); err != nil {
 		return nil, err
 	}
+	p.facets.forget(actx.WorkspaceID)
 	p.recordHealth(ctx, actx.WorkspaceID, nil)
 	return p.settingsGet(ctx, actx, nil)
 }
@@ -264,6 +266,7 @@ func (p *windshiftPlugin) settingsDisconnect(ctx context.Context, actx pluginsdk
 	if err := store.Disconnect(ctx, actx.WorkspaceID); err != nil {
 		return nil, err
 	}
+	p.facets.forget(actx.WorkspaceID)
 	_ = store.Host.DeleteState(ctx, stateScopeWorkspace, actx.WorkspaceID, healthKey)
 	return map[string]any{"configured": false}, nil
 }
