@@ -146,14 +146,17 @@ type Item struct {
 }
 
 type rawItem struct {
-	ID            int     `json:"id"`
-	WorkspaceID   int     `json:"workspace_id"`
-	TimeProjectID *int    `json:"time_project_id"`
-	Key           string  `json:"key"`
-	Title         string  `json:"title"`
-	Description   string  `json:"description"`
-	StatusName    string  `json:"status_name"`
-	CompletedAt   *string `json:"completed_at"`
+	ID            int  `json:"id"`
+	WorkspaceID   int  `json:"workspace_id"`
+	TimeProjectID *int `json:"time_project_id"`
+	// EffectiveProjectID is the time project after inheritance; items
+	// that inherit theirs have only this one.
+	EffectiveProjectID *int    `json:"effective_project_id"`
+	Key                string  `json:"key"`
+	Title              string  `json:"title"`
+	Description        string  `json:"description"`
+	StatusName         string  `json:"status_name"`
+	CompletedAt        *string `json:"completed_at"`
 }
 
 func (r rawItem) item() Item {
@@ -161,8 +164,10 @@ func (r rawItem) item() Item {
 		ID: r.ID, WorkspaceID: r.WorkspaceID, Key: r.Key, Title: r.Title, Description: r.Description,
 		StatusName: r.StatusName, Done: r.CompletedAt != nil,
 	}
-	if r.TimeProjectID != nil {
+	if r.TimeProjectID != nil && *r.TimeProjectID > 0 {
 		it.TimeProjectID = *r.TimeProjectID
+	} else if r.EffectiveProjectID != nil {
+		it.TimeProjectID = *r.EffectiveProjectID
 	}
 	return it
 }

@@ -234,6 +234,82 @@ func TestItemsListLinkCloseAndBook(t *testing.T) {
 	assert.Contains(t, out["error"], "not linked")
 }
 
+func (f *actionFixture) posts(path string) int {
+	n := 0
+	for _, c := range *f.calls {
+		if c.Method == http.MethodPost && c.Path == path {
+			n++
+		}
+	}
+	return n
+}
+
+func TestManualCloseRetryDoesNotRepeatTheComment(t *testing.T) {
+	transitionCalls := 0
+	f := newActionFixture(t, map[string]func(http.ResponseWriter){
+		"POST /rest/api/v2/items/42/transition": func(w http.ResponseWriter) {
+			transitionCalls++
+			if transitionCalls == 1 {
+				reply(503, `{"error":{"code":"unavailable","message":"down"}}`)(w)
+				return
+			}
+			reply(200, `{"data":{"no_op":false}}`)(w)
+		},
+	})
+	f.configure(t, "ws-a")
+	f.host.tasks["task-1"] = &pluginsdk.Task{ID: "task-1", WorkspaceID: "ws-a", Title: "Kandev: fix login"}
+	status, out := f.invoke(t, "task.link", "ws-a", "task-1", map[string]any{"item_id": 42})
+	require.Equal(t, 200, status, out)
+	const comments, transitions = "/rest/api/v2/items/42/comments", "/rest/api/v2/items/42/transition"
+
+	status, _ = f.invoke(t, "task.close", "ws-a", "task-1", map[string]any{"status_id": 9, "comment": "Shipped"})
+	require.NotEqual(t, 200, status, "the failed transition is reported")
+	assert.Equal(t, 1, f.posts(comments))
+
+	status, out = f.invoke(t, "task.close", "ws-a", "task-1", map[string]any{"status_id": 9, "comment": " Shipped "})
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, 1, f.posts(comments), "the retry skips the comment that was already posted")
+	assert.Equal(t, 2, f.posts(transitions), "the retry runs the transition again")
+
+	status, out = f.invoke(t, "task.close", "ws-a", "task-1", map[string]any{"status_id": 9, "comment": "Shipped"})
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, 2, f.posts(comments), "after a successful close, the same comment is posted again")
+	assert.Equal(t, 3, f.posts(transitions))
+
+	status, out = f.invoke(t, "task.close", "ws-a", "task-1", map[string]any{"status_id": 9, "comment": "Shipped"})
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, 4, f.posts(transitions), "the transition runs on every close, even at the same time")
+}
+
+func TestManualCloseForgetsTheFailedCommentOnceClosed(t *testing.T) {
+	transitionCalls := 0
+	f := newActionFixture(t, map[string]func(http.ResponseWriter){
+		"POST /rest/api/v2/items/42/transition": func(w http.ResponseWriter) {
+			transitionCalls++
+			if transitionCalls == 1 {
+				reply(503, `{"error":{"code":"unavailable","message":"down"}}`)(w)
+				return
+			}
+			reply(200, `{"data":{"no_op":false}}`)(w)
+		},
+	})
+	f.configure(t, "ws-a")
+	f.host.tasks["task-1"] = &pluginsdk.Task{ID: "task-1", WorkspaceID: "ws-a", Title: "Kandev: fix login"}
+	status, out := f.invoke(t, "task.link", "ws-a", "task-1", map[string]any{"item_id": 42})
+	require.Equal(t, 200, status, out)
+	const comments = "/rest/api/v2/items/42/comments"
+
+	status, _ = f.invoke(t, "task.close", "ws-a", "task-1", map[string]any{"status_id": 9, "comment": "Shipped"})
+	require.NotEqual(t, 200, status)
+	status, out = f.invoke(t, "task.close", "ws-a", "task-1", map[string]any{"status_id": 9, "comment": "Other text"})
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, 2, f.posts(comments))
+
+	status, out = f.invoke(t, "task.close", "ws-a", "task-1", map[string]any{"status_id": 9, "comment": "Shipped"})
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, 3, f.posts(comments), "a close after a successful one posts its comment, even with the text of an earlier failed attempt")
+}
+
 func TestItemsImportCreatesLinkedTask(t *testing.T) {
 	f := newActionFixture(t)
 	f.configure(t, "ws-a")

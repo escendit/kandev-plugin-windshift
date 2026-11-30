@@ -318,3 +318,12 @@ func (s Store) SaveLedger(ctx context.Context, taskID string, ledger Ledger) err
 	}
 	return s.put(ctx, stateScopeTask, taskID, ledgerKey, ledger)
 }
+
+// UnmarkStepsWithPrefix forgets the steps whose key starts with prefix, so
+// the next run with one of those keys repeats it. It reports whether any
+// step was forgotten.
+func (l *Ledger) UnmarkStepsWithPrefix(prefix string) bool {
+	n := len(l.CompletedSteps)
+	l.CompletedSteps = slices.DeleteFunc(l.CompletedSteps, func(k string) bool { return strings.HasPrefix(k, prefix) })
+	return len(l.CompletedSteps) != n
+}

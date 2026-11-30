@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := build
 
-.PHONY: build run test test-backend test-ui test-package-verifier \
+.PHONY: build run test test-backend test-ui test-e2e test-package-verifier \
 	test-release-version check-format fmt vet \
 	sdk-check package package-host package-file verify-package verify-package-host clean
 
@@ -39,6 +39,11 @@ test-backend:
 
 test-ui:
 	npm run test:ui
+
+## Run the client against a live Windshift (see docs/e2e.md). Skipped unless
+## WINDSHIFT_E2E_URL and WINDSHIFT_E2E_TOKEN are set.
+test-e2e:
+	go test ./server/... -run TestLive -count=1 -v
 
 test-package-verifier:
 	sh scripts/test-verify-package.sh

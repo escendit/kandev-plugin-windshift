@@ -159,3 +159,19 @@ func TestNewWindshiftClientNormalizesBaseURL(t *testing.T) {
 	assert.Equal(t, "https://windshift.example.com/rest/api/v2/items", client.url("/items"))
 	assert.Equal(t, "https://windshift.example.com/workspaces/7/items/42", itemWebURL("https://windshift.example.com/", 7, 42))
 }
+
+func TestClientItemUsesInheritedTimeProject(t *testing.T) {
+	client, _ := fakeWindshift(t, map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/items/42": reply(200, `{"data":{"id":42,"workspace_id":7,"key":"WEB-12","title":"Fix login","time_project_id":null,"effective_project_id":3}}`),
+		"GET /rest/api/v2/items/43": reply(200, `{"data":{"id":43,"workspace_id":7,"key":"WEB-13","title":"Own project","time_project_id":4,"effective_project_id":3}}`),
+	})
+	ctx := context.Background()
+
+	inherited, err := client.GetItem(ctx, 42)
+	require.NoError(t, err)
+	assert.Equal(t, 3, inherited.TimeProjectID, "an inherited time project is used when the item has none of its own")
+
+	own, err := client.GetItem(ctx, 43)
+	require.NoError(t, err)
+	assert.Equal(t, 4, own.TimeProjectID, "the item's own time project wins")
+}

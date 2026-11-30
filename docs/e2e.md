@@ -1,0 +1,82 @@
+# End-to-end check
+
+A manual check of the plugin in a real Kandev against a live Windshift
+instance. Run it before a release and after changes to the Windshift client,
+closing or booking. Record the result in the table at the end.
+
+## Prerequisites
+
+- A Windshift instance and a `crw_…` API token with the scopes `items:read`,
+  `items:write`, `workspaces:read`, `time:read` and `time:write`.
+- A Windshift workspace with:
+  - **item A**: has its own time project;
+  - **item B**: inherits its time project (no `time_project_id` of its own);
+  - a workflow where the open status can move to a Done-type status.
+- A Kandev build, with the plugin installed from
+  `make verify-package-host` output via **Settings > Plugins**.
+- No default time project set in the plugin settings, unless a step says so.
+
+## Live client test (optional, before the manual steps)
+
+Checks the token, the scopes and the API shapes without Kandev:
+
+```sh
+export WINDSHIFT_E2E_URL=https://windshift.example.com
+export WINDSHIFT_E2E_TOKEN=crw_…
+export WINDSHIFT_E2E_WORKSPACE_ID=7         # the workspace above
+export WINDSHIFT_E2E_ITEM_ID=42             # item A
+export WINDSHIFT_E2E_INHERITED_ITEM_ID=43   # item B
+make test-e2e
+```
+
+This only reads. With `WINDSHIFT_E2E_WRITE=1` it also posts one comment and
+three 5-minute worklogs on item A (the last two overlap) to check that
+Windshift accepts overlapping worklogs. Delete them afterwards. No item
+changes status.
+
+## Steps
+
+1. **Settings** (**Settings > Integrations > Windshift**)
+   - Enter the URL and a wrong token, then save: the save is rejected.
+   - Enter the right token, pick the workspace, save, then **Test connection**:
+     both succeed. Reload: the token field is empty (never sent back).
+   - Change the URL and save without a token: Kandev asks for the token again.
+     Restore the URL and token.
+2. **Browse, import, link**
+   - The **Windshift** page lists the workspace's items; search and paging work.
+   - Import item B: a Kandev task is created, linked, with a title of at most
+     60 characters.
+   - In another task, link item A from the task panel.
+3. **Manual close**
+   - On item A's task, **Close in Windshift** with a comment: the comment and
+     the new status appear in Windshift.
+   - Retry after a failed transition: move item A back to its open status,
+     remove the closing transition from the Windshift workflow, close with a
+     comment (fails), restore the transition, and close again with the same
+     comment. Windshift shows **one** comment from this attempt and the item
+     is closed.
+   - Close again later with the same text (after reopening the item): the
+     comment is posted again.
+4. **Manual booking**
+   - Run an agent session on item A's task and let it end. **Book agent time**:
+     a worklog appears on item A's time project, rounded as configured.
+   - **Book agent time** again: "No new agent time to book".
+   - With a session still running, book: the running session is not booked;
+     book again after it ends: it is.
+   - On item B's task, book: the worklog uses item B's inherited time project.
+5. **On task completion**
+   - Turn on auto-close, comment on close and auto-book. Complete item A's task:
+     the item moves to the configured or first Done-type status, gets one
+     completion comment, and the task's unbooked sessions are booked.
+   - Reopen the task, run another session, complete it again: only the new
+     session is booked and no second completion comment is posted for the
+     first completion.
+6. **Long parallel days** (if practical)
+   - More than 24h of parallel sessions on one day give one worklog per session
+     at its own start time, all within that day, and Windshift accepts them.
+
+## Results
+
+| Date | Kandev | Windshift | Plugin | Steps passed | Notes |
+|------|--------|-----------|--------|--------------|-------|
+|      |        |           |        |              |       |

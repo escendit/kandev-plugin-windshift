@@ -124,7 +124,7 @@ func (s *CompletionService) completeTask(ctx context.Context, tc *taskContext, e
 		if tc.settings.CommentOnClose {
 			comment = s.completionComment(ctx, tc.taskID)
 		}
-		if err := s.closeItem(ctx, tc, tc.settings.CloseStatusID, comment, e.EventID); err != nil {
+		if err := s.closeItem(ctx, tc, tc.settings.CloseStatusID, comment, eventCloseKeys(e.EventID)); err != nil {
 			return err
 		}
 	}
@@ -161,18 +161,45 @@ func (s *CompletionService) step(ctx context.Context, tc *taskContext, key strin
 	return s.Store.SaveLedger(ctx, tc.taskID, tc.ledger)
 }
 
+// closeKeys names the ledger steps of one close. An empty Transition key
+// runs the transition every time without recording it.
+type closeKeys struct {
+	Comment    string
+	Transition string
+}
+
+// manualCommentPrefix starts the comment keys of manual closes. They are all
+// cleared once any close succeeds, so only a retry after a failed transition
+// skips a comment, and a later close with the same text posts it again.
+const manualCommentPrefix = "manual-close:comment:"
+
+// eventCloseKeys are the steps of an auto-close; redelivery of the same
+// event skips both.
+func eventCloseKeys(eventID string) closeKeys {
+	return closeKeys{Comment: eventID + ":comment", Transition: eventID + ":transition"}
+}
+
+// manualCloseKeys are the steps of a close from the task panel. The comment
+// key depends on the item and the text, so retrying the same close after a
+// failed transition does not post the comment again.
+func manualCloseKeys(itemID int, comment string) closeKeys {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\n%s", itemID, strings.TrimSpace(comment))))
+	return closeKeys{Comment: manualCommentPrefix + hex.EncodeToString(sum[:8])}
+}
+
 // closeItem posts an optional comment, then moves the item to statusID, or
 // to the first Done-type status when statusID is zero.
-func (s *CompletionService) closeItem(ctx context.Context, tc *taskContext, statusID int, comment, stepPrefix string) error {
-	if comment = strings.TrimSpace(comment); comment != "" {
-		err := s.step(ctx, tc, stepPrefix+":comment", func() error {
+func (s *CompletionService) closeItem(ctx context.Context, tc *taskContext, statusID int, comment string, keys closeKeys) error {
+	comment = strings.TrimSpace(comment)
+	if comment != "" {
+		err := s.step(ctx, tc, keys.Comment, func() error {
 			return tc.client.Comment(ctx, tc.link.ItemID, comment)
 		})
 		if err != nil {
 			return fmt.Errorf("posting the Windshift comment: %w", err)
 		}
 	}
-	err := s.step(ctx, tc, stepPrefix+":transition", func() error {
+	transition := func() error {
 		transitions, err := tc.client.AvailableTransitions(ctx, tc.link.ItemID)
 		if err != nil {
 			return err
@@ -185,9 +212,18 @@ func (s *CompletionService) closeItem(ctx context.Context, tc *taskContext, stat
 			return nil
 		}
 		return tc.client.Transition(ctx, tc.link.ItemID, target.StatusID)
-	})
+	}
+	var err error
+	if keys.Transition == "" {
+		err = transition()
+	} else {
+		err = s.step(ctx, tc, keys.Transition, transition)
+	}
 	if err != nil {
 		return fmt.Errorf("closing %s: %w", tc.link.ItemKey, err)
+	}
+	if tc.ledger.UnmarkStepsWithPrefix(manualCommentPrefix) {
+		return s.Store.SaveLedger(ctx, tc.taskID, tc.ledger)
 	}
 	return nil
 }
@@ -333,11 +369,13 @@ func (s *CompletionService) timeProject(ctx context.Context, tc *taskContext) (i
 	if tc.link.TimeProjectID > 0 {
 		return tc.link.TimeProjectID, nil
 	}
-	if tc.settings.DefaultTimeProjectID > 0 {
-		return tc.settings.DefaultTimeProjectID, nil
-	}
+	// The item's own or inherited project comes before the default: links
+	// saved before inherited projects were read have none recorded.
 	if item, err := tc.client.GetItem(ctx, tc.link.ItemID); err == nil && item.TimeProjectID > 0 {
 		return item.TimeProjectID, nil
+	}
+	if tc.settings.DefaultTimeProjectID > 0 {
+		return tc.settings.DefaultTimeProjectID, nil
 	}
 	return 0, fmt.Errorf("no Windshift time project for %s: set a default time project in the workspace settings", tc.link.ItemKey)
 }
