@@ -183,3 +183,72 @@ func TestClientItemUsesInheritedTimeProject(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 4, own.TimeProjectID, "the item's own time project wins")
 }
+
+func TestClientListItemsParsesRichFieldsAndSendsQLAndSort(t *testing.T) {
+	client, calls := fakeWindshift(t, map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/items": reply(200, `{"data":[{"id":42,"key":"WEB-12","title":"Fix login","workspace_id":7,
+			"workspace_key":"WEB","workspace_name":"Web","item_type_name":"Bug","item_type_icon":"Bug","item_type_color":"red",
+			"priority_name":"High","priority_icon":"ChevronUp","priority_color":"#f97316",
+			"assignee_id":5,"assignee_name":"Ada Lovelace","assignee_avatar":"/avatars/5.png",
+			"labels":[{"id":1,"name":"frontend","color":"#3B82F6"},{"id":2,"name":"plain","color":"nope"}],
+			"created_at":"2026-11-01T10:00:00Z","updated_at":"2026-11-30T09:00:00Z","due_date":"2026-12-24T00:00:00Z"}],
+			"pagination":{"page":1,"page_size":50,"total_items":1,"total_pages":1}}`),
+	})
+	page, err := client.ListItems(context.Background(), ItemQuery{QL: `assignee = currentUser()`, Sort: "due_date"})
+	require.NoError(t, err)
+
+	call := (*calls)[0]
+	assert.NotContains(t, call.Query, "workspace_id", "no workspace lists across all workspaces")
+	assert.Contains(t, call.Query, "ql=assignee+%3D+currentUser%28%29")
+	assert.Contains(t, call.Query, "sort=due_date")
+	assert.NotContains(t, call.Query, "search=")
+
+	require.Len(t, page.Items, 1)
+	it := page.Items[0]
+	assert.Equal(t, "WEB", it.WorkspaceKey)
+	assert.Equal(t, "Web", it.WorkspaceName)
+	assert.Equal(t, "Bug", it.TypeName)
+	assert.Equal(t, "Bug", it.TypeIcon)
+	assert.Equal(t, "#ef4444", it.TypeColor)
+	assert.Equal(t, "ChevronUp", it.PriorityIcon)
+	assert.Equal(t, 5, it.AssigneeID)
+	assert.Equal(t, "Ada Lovelace", it.AssigneeName)
+	assert.Equal(t, "/avatars/5.png", it.AssigneeAvatar)
+	assert.Equal(t, []Label{{ID: 1, Name: "frontend", Color: "#3b82f6"}, {ID: 2, Name: "plain"}}, it.Labels)
+	assert.Equal(t, "2026-11-01T10:00:00Z", it.CreatedAt)
+	assert.Equal(t, "2026-11-30T09:00:00Z", it.UpdatedAt)
+	assert.Equal(t, "2026-12-24T00:00:00Z", it.DueDate)
+}
+
+func TestClientBrowseLookups(t *testing.T) {
+	client, _ := fakeWindshift(t, map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/workspaces/7/item-types": reply(200, `{"data":[{"id":1,"name":"Bug","display_name":"Bug","icon":"Bug","color":"red","sort_order":2},
+			{"id":2,"name":"Story","display_name":"","icon":"BookOpen","color":"","sort_order":1}]}`),
+		"GET /rest/api/v2/workspaces/7/priorities": reply(200, `{"data":[{"id":3,"name":"High","icon":"ChevronUp","color":"#F97316","sort_order":1}]}`),
+		"GET /rest/api/v2/workspaces/7/statuses":   reply(200, `{"data":[{"id":4,"name":"Open","builtin_key":"open","category":{"color":"blue"}}]}`),
+		"GET /rest/api/v2/workspaces/7/assignable-users": reply(200, `{"data":[{"id":5,"username":"ada","full_name":"Ada Lovelace","avatar_url":"/a/5.png"},
+			{"id":6,"username":"bob","full_name":"","avatar_url":null}]}`),
+		"GET /rest/api/v2/users/me": reply(200, `{"data":{"id":5,"username":"ada","full_name":"Ada Lovelace","avatar_url":"/a/5.png"}}`),
+	})
+	ctx := context.Background()
+
+	types, err := client.ListItemTypes(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, []CatalogEntry{{ID: 1, Name: "Bug", Icon: "Bug", Color: "#ef4444", SortOrder: 2}, {ID: 2, Name: "Story", Icon: "BookOpen", SortOrder: 1}}, types)
+
+	priorities, err := client.ListPriorities(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, []CatalogEntry{{ID: 3, Name: "High", Icon: "ChevronUp", Color: "#f97316", SortOrder: 1}}, priorities)
+
+	statuses, err := client.ListStatuses(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, []Status{{ID: 4, Name: "Open", BuiltinKey: "open", Color: "#3b82f6"}}, statuses)
+
+	users, err := client.ListAssignableUsers(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, []User{{ID: 5, Name: "Ada Lovelace", AvatarURL: "/a/5.png"}, {ID: 6, Name: "bob"}}, users)
+
+	me, err := client.CurrentUser(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, &User{ID: 5, Name: "Ada Lovelace", AvatarURL: "/a/5.png"}, me)
+}
