@@ -265,6 +265,9 @@ func (s Store) Token(ctx context.Context, workspaceID string) (string, error) {
 	return token, nil
 }
 
+// ErrNotEnabled means Windshift is turned off for the workspace.
+var ErrNotEnabled = errors.New("Windshift is not enabled for this workspace")
+
 // enabledFlag is the stored per-workspace on/off value.
 type enabledFlag struct {
 	Enabled bool `json:"enabled"`

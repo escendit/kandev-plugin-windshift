@@ -40,6 +40,8 @@ func (p *windshiftPlugin) actions() map[string]actionFunc {
 		"settings.save":           p.settingsSave,
 		"settings.check":          p.settingsCheck,
 		"settings.disconnect":     p.settingsDisconnect,
+		"settings.enabled":        p.settingsEnabled,
+		"settings.enable":         p.settingsEnable,
 		"windshift.workspaces":    p.windshiftWorkspaces,
 		"windshift.statuses":      p.windshiftStatuses,
 		"windshift.time_projects": p.windshiftTimeProjects,
@@ -70,12 +72,39 @@ func (p *windshiftPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 	if strings.HasPrefix(req.ActionKey, "task.") && req.Context.TaskID == "" {
 		return jsonResponse(http.StatusBadRequest, map[string]string{"error": "a task is required"}), nil
 	}
-	result, err := fn(ctx, req.Context, req.Body)
+	result, err := p.gate(ctx, req.ActionKey, req.Context)
+	if err == nil && result == nil {
+		result, err = fn(ctx, req.Context, req.Body)
+	}
 	if err != nil {
 		status, message := classifyError(err)
 		return jsonResponse(status, map[string]string{"error": message}), nil
 	}
 	return jsonResponse(http.StatusOK, result), nil
+}
+
+// gate refuses Windshift work in a workspace where it is turned off. It
+// returns a non-nil result when the action is answered without running:
+// task.get gets a quiet "not enabled" reply so an open task panel can render
+// nothing. Settings and the Windshift workspace picker are never gated, so the
+// connection can be prepared and the toggle flipped while disabled.
+func (p *windshiftPlugin) gate(ctx context.Context, key string, actx pluginsdk.VerifiedActionContext) (any, error) {
+	gated := strings.HasPrefix(key, "items.") || strings.HasPrefix(key, "task.") ||
+		key == "windshift.statuses" || key == "windshift.time_projects"
+	if !gated {
+		return nil, nil
+	}
+	enabled, err := p.store().Enabled(ctx, actx.WorkspaceID)
+	switch {
+	case err != nil:
+		return nil, err
+	case enabled:
+		return nil, nil
+	case key == "task.get":
+		return map[string]any{"enabled": false, "link": nil, "workspace_id": actx.WorkspaceID}, nil
+	default:
+		return nil, ErrNotEnabled
+	}
 }
 
 func classifyError(err error) (int, string) {
@@ -84,7 +113,7 @@ func classifyError(err error) (int, string) {
 	switch {
 	case errors.As(err, &ae):
 		return ae.status, ae.message
-	case errors.Is(err, ErrNotLinked), errors.Is(err, ErrNotConfigured):
+	case errors.Is(err, ErrNotLinked), errors.Is(err, ErrNotConfigured), errors.Is(err, ErrNotEnabled):
 		return http.StatusConflict, err.Error()
 	case errors.As(err, &api) && api.IsAuth():
 		return http.StatusBadGateway, fmt.Sprintf("Windshift rejected the API token (HTTP %d). Check the token and its scopes.", api.Status)
@@ -141,7 +170,42 @@ func (p *windshiftPlugin) settingsGet(ctx context.Context, actx pluginsdk.Verifi
 	if ok, err := store.get(ctx, stateScopeWorkspace, actx.WorkspaceID, healthKey, &stored); err == nil && ok {
 		h = &stored
 	}
-	return map[string]any{"configured": found && token != "", "token_set": token != "", "settings": settings, "health": h}, nil
+	enabled, err := store.Enabled(ctx, actx.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"configured": found && token != "", "token_set": token != "", "enabled": enabled,
+		"settings": settings, "health": h,
+	}, nil
+}
+
+func (p *windshiftPlugin) settingsEnabled(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
+	enabled, err := p.store().Enabled(ctx, actx.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"enabled": enabled}, nil
+}
+
+type enableBody struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// settingsEnable turns Windshift on or off for the workspace. Settings and
+// the token are kept either way.
+func (p *windshiftPlugin) settingsEnable(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
+	var in enableBody
+	if err := decode(body, &in); err != nil {
+		return nil, err
+	}
+	if in.Enabled == nil {
+		return nil, badRequest("enabled must be true or false")
+	}
+	if err := p.store().SetEnabled(ctx, actx.WorkspaceID, *in.Enabled); err != nil {
+		return nil, err
+	}
+	return p.settingsGet(ctx, actx, nil)
 }
 
 type saveSettingsBody struct {

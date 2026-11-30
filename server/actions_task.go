@@ -215,14 +215,14 @@ func (p *windshiftPlugin) taskGet(ctx context.Context, actx pluginsdk.VerifiedAc
 	// workspace_id is the task's own workspace, verified by Kandev; the task
 	// panel lists items from it rather than from the active workspace.
 	if !found || !link.MatchesSettings(actx.WorkspaceID, settings) {
-		return map[string]any{"link": nil, "workspace_id": actx.WorkspaceID}, nil
+		return map[string]any{"enabled": true, "link": nil, "workspace_id": actx.WorkspaceID}, nil
 	}
 	ledger, err := store.Ledger(ctx, actx.TaskID)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{
-		"link": link, "workspace_id": actx.WorkspaceID, "item": p.liveItemStatus(ctx, actx.WorkspaceID, link.ItemID),
+		"enabled": true, "link": link, "workspace_id": actx.WorkspaceID, "item": p.liveItemStatus(ctx, actx.WorkspaceID, link.ItemID),
 		"booked_sessions": len(ledger.BookedSessions), "worklogs": len(ledger.WorklogIDs),
 	}, nil
 }
