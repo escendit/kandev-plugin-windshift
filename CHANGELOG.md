@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.0] - 2026-11-30
+
+### Changed
+
+- feat: show Windshift status and priority colors in the item list and task panel (#13) (ef6cdbf)
+- fix: inherited time projects, close retry and long parallel days (#12) (527ed57)
+- fix: shorten imported task titles to Kandev's 60-character limit (#10) (21397d5)
+
+
 ## [0.2.0] - 2026-11-30
 
 ### Changed
