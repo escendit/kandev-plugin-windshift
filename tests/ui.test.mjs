@@ -227,3 +227,128 @@ test("task panel lists items from the task's workspace, not the active one", asy
   assert.ok(textOf(renderer.root).includes("Fix login"));
   assert.ok(button(renderer.root, "Unlink"));
 });
+
+// A colored badge is a plain span tinted with the color, plus a dot.
+function coloredBadge(root, label) {
+  return root.findAll((n) => n.type === "span" && n.props["data-color"] && textOf(n) === label)[0];
+}
+
+function fallbackBadge(root, label) {
+  return root.findAll((n) => n.props.variant === "secondary" && textOf(n) === label)[0];
+}
+
+test("safeColor only lets #rrggbb through", () => {
+  assert.equal(bundle.safeColor("#22c55e"), "#22c55e");
+  assert.equal(bundle.safeColor("#22C55E"), "#22C55E");
+  for (const bad of ["", null, undefined, 42, "green", "#abc", "#22c55e;color:red", "url(x)", "#22c55e80"]) {
+    assert.equal(bundle.safeColor(bad), "", String(bad));
+  }
+});
+
+test("item list shows status and priority in Windshift colors", async () => {
+  const { host } = fakeHost({
+    "items.list": {
+      items: [
+        { id: 42, key: "WEB-12", title: "Fix login", status_name: "In Progress", status_color: "#3b82f6", priority_name: "High", priority_color: "#f97316", url: "https://w/42" },
+        { id: 43, key: "WEB-13", title: "Plain", status_name: "Backlog", status_color: "", priority_name: "Low", url: "https://w/43" },
+        { id: 44, key: "WEB-14", title: "Bad", status_name: "Weird", status_color: "red;background:url(x)", url: "https://w/44" },
+      ],
+      page: 1,
+      total_pages: 1,
+    },
+  });
+  const Browse = bundle.makeBrowsePage(host);
+  const root = (await render(React.createElement(Browse))).root;
+
+  const status = coloredBadge(root, "In Progress");
+  assert.ok(status, "colored status badge");
+  assert.equal(status.props.style.backgroundColor, "#3b82f61f");
+  assert.equal(status.props.style.borderColor, "#3b82f666");
+  const dot = status.findAll((n) => n.type === "span" && n.props["aria-hidden"] === "true")[0];
+  assert.equal(dot.props.style.backgroundColor, "#3b82f6");
+  assert.equal(coloredBadge(root, "High").props.style.backgroundColor, "#f973161f", "priority badge is colored");
+
+  assert.ok(fallbackBadge(root, "Backlog"), "no color falls back to the muted badge");
+  assert.ok(fallbackBadge(root, "Low"), "priority without a color is muted");
+  assert.ok(fallbackBadge(root, "Weird"), "an unsafe color is ignored");
+  assert.ok(!coloredBadge(root, "Weird"));
+});
+
+test("linked view shows the live status, close picker shows the target color, and close refreshes it", async () => {
+  let status = { status_name: "Open", status_color: "#3b82f6", priority_name: "High", priority_color: "#f97316", done: false };
+  const link = { item_id: 42, item_key: "WEB-12", item_title: "Fix login", item_url: "https://w/42" };
+  const { host, calls } = fakeHost({
+    "task.get": () => ({ link, item: status }),
+    "task.transitions": {
+      current: "Open",
+      options: [
+        { status_id: 5, name: "Review", is_done: false, requires_fields: false, color: "#a855f7" },
+        { status_id: 9, name: "Done", is_done: true, requires_fields: false, color: "#22c55e" },
+      ],
+    },
+    "task.close": () => {
+      status = { ...status, status_name: "Done", status_color: "#22c55e", done: true };
+      return { closed: true, item_key: "WEB-12" };
+    },
+  });
+  const Panel = bundle.makeTaskPanel(host);
+  const root = (await render(React.createElement(Panel, { taskId: "task-1", panelId: "p" }))).root;
+
+  assert.ok(coloredBadge(root, "Open"), "linked view shows the status");
+  assert.ok(coloredBadge(root, "High"), "linked view shows the priority");
+
+  await act(async () => button(root, "Close in Windshift").props.onClick());
+  await settle();
+  assert.equal(coloredBadge(root, "Done").props.style.backgroundColor, "#22c55e1f", "the preselected done status is shown in color");
+  const select = root.find((n) => n.type === "select" && n.props.id === "windshift-close-to");
+  await act(async () => select.props.onChange({ target: { value: "5" } }));
+  assert.ok(coloredBadge(root, "Review"), "the badge follows the selection");
+  await act(async () => select.props.onChange({ target: { value: "9" } }));
+
+  await act(async () => button(root, "Confirm close").props.onClick());
+  await settle();
+  assert.equal(calls.filter((c) => c.key === "task.get").length, 2, "task.get is reloaded after closing");
+  assert.ok(coloredBadge(root, "Done"), "the new status is shown");
+  assert.ok(!coloredBadge(root, "Open"));
+});
+
+test("linked view renders without badges when the live status is unavailable", async () => {
+  const { host } = fakeHost({
+    "task.get": () => ({ link: { item_id: 42, item_key: "WEB-12", item_title: "Fix login", item_url: "https://w/42" }, item: null }),
+  });
+  const Panel = bundle.makeTaskPanel(host);
+  const root = (await render(React.createElement(Panel, { taskId: "task-1", panelId: "p" }))).root;
+  assert.ok(textOf(root).includes("Fix login"));
+  assert.ok(button(root, "Close in Windshift"));
+  assert.equal(root.findAll((n) => n.props["data-color"] || n.props.variant === "secondary").length, 0);
+});
+
+test("relinking shows the new item's status, not the previous one", async () => {
+  let link = { item_id: 42, item_key: "WEB-12", item_title: "Fix login", item_url: "https://w/42" };
+  let item = { status_name: "Open", status_color: "#3b82f6" };
+  const { host } = fakeHost({
+    "task.get": () => ({ link, item }),
+    "task.unlink": () => {
+      link = null;
+      item = null;
+      return { link: null };
+    },
+    "items.list": { items: [{ id: 43, key: "WEB-13", title: "Other", status_name: "Review", status_color: "#a855f7", url: "https://w/43" }], page: 1, total_pages: 1 },
+    "task.link": () => {
+      link = { item_id: 43, item_key: "WEB-13", item_title: "Other", item_url: "https://w/43" };
+      item = { status_name: "Review", status_color: "#a855f7" };
+      return { link };
+    },
+  });
+  const Panel = bundle.makeTaskPanel(host);
+  const root = (await render(React.createElement(Panel, { taskId: "task-1", panelId: "p" }))).root;
+  assert.ok(coloredBadge(root, "Open"));
+
+  await act(async () => button(root, "Unlink").props.onClick());
+  await settle();
+  await act(async () => button(root, "Link").props.onClick());
+  await settle();
+  assert.ok(textOf(root).includes("Other"));
+  assert.ok(!coloredBadge(root, "Open"), "the old item's status is gone");
+  assert.ok(coloredBadge(root, "Review"), "the new item's status is loaded");
+});
