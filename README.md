@@ -20,8 +20,20 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
 - **Per-workspace connection**: instance URL, API token (stored as an encrypted
   plugin secret per workspace), and Windshift workspace. Each Kandev workspace
   is configured independently under **Settings > Integrations > Windshift**.
-- **Browse and import**: the **Windshift** page lists the workspace's items with
-  search and paging, and imports an item as a linked Kandev task.
+- **Browse and import**: the **Windshift** page lists Windshift items and
+  imports an item as a linked Kandev task.
+  - Search by item key (`WEB-12`), key prefix (`WEB-1`), title or text.
+  - Browse the configured Windshift workspace, another one, or **All
+    workspaces**. Only items of the configured workspace can be imported or
+    linked; the others show a disabled button.
+  - Filter by assignee (**Me** by default, Unassigned, Anyone, or a person),
+    item type, status and priority, with several values each.
+  - Sort by updated (default, newest first), created, priority or due date.
+  - Each item shows its key, type, priority, title, status, assignee, when it
+    was last updated, and its labels.
+  - Filters and sort are kept per user and Kandev workspace; the search is not.
+  - The task panel's **Link** list has the same rows with search, assignee and
+    sort.
 - **Task panel**: link a task to an item, close the item (optional comment,
   allowed statuses only), book agent time, or unlink. Retrying a close that
   failed after its comment was posted does not post the comment again.
@@ -50,6 +62,10 @@ per event in task state and never repeated.
 
 `items:read`, `items:write`, `workspaces:read`, `time:read`, `time:write`.
 
+Optional: `users:read` lets the assignee filter pick a person and show the
+token owner's name next to **Me**. Without it, the filter offers Me, Unassigned
+and Anyone.
+
 ## Limitations
 
 - **Time source**: only *Sessions (start to end)* is available. Session spans can
@@ -62,6 +78,13 @@ per event in task state and never repeated.
 - Changing the Windshift URL requires entering the token again; the stored token
   is only ever sent to the URL it was saved with.
 - Only items in the configured Windshift workspace can be linked or imported.
+- **"Me"** in the assignee filter is the owner of the workspace's Windshift
+  token, which every user of the Kandev workspace shares; see
+  [#27](https://github.com/escendit/kandev-plugin-windshift/issues/27).
+- A key prefix search also matches keys that contain it, e.g. `WEB-1` finds
+  `WEB-12` (and, rarely, `XWEB-1`).
+- With **All workspaces**, filter choices come from the first 25 Windshift
+  workspaces; the item list itself covers all of them.
 - **Disabled workspaces** still list the Windshift card under Integrations
   (Kandev draws that grid itself) and the **Windshift** navigation item; the card
   only shows an **Enabled** badge where it is on. Turn on Kandev's **Hide disabled
