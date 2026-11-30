@@ -313,27 +313,26 @@ func TestManualCloseForgetsTheFailedCommentOnceClosed(t *testing.T) {
 	assert.Equal(t, 3, f.posts(comments), "a close after a successful one posts its comment, even with the text of an earlier failed attempt")
 }
 
-func TestItemsImportCreatesLinkedTask(t *testing.T) {
+func TestItemsDraftDescribesTheItemWithoutCreatingATask(t *testing.T) {
 	f := newActionFixture(t)
 	f.configure(t, "ws-a")
-	status, out := f.invoke(t, "items.import", "ws-a", "", map[string]any{"item_id": 42})
+	status, out := f.invoke(t, "items.draft", "ws-a", "", map[string]any{"item_id": 42})
 	require.Equal(t, 200, status, out)
 
-	require.Len(t, f.host.created, 1)
-	created := f.host.created[0]
-	assert.Equal(t, "ws-a", created.WorkspaceID)
-	assert.Equal(t, "WEB-12: Fix login", created.Title)
-	assert.Contains(t, created.Description, "Users cannot log in.")
-	assert.Contains(t, created.Description, "https://windshift.example.com/workspaces/7/items/42")
-	assert.EqualValues(t, 42, created.Metadata["windshift_item_id"])
-
-	taskID := out["task_id"].(string)
-	link, found, _ := Store{Host: f.host}.Link(context.Background(), taskID)
-	assert.True(t, found)
-	assert.Equal(t, 42, link.ItemID)
+	assert.EqualValues(t, 42, out["item_id"])
+	assert.EqualValues(t, 7, out["windshift_workspace_id"], "remembered repositories are kept per Windshift workspace")
+	assert.Equal(t, "WEB-12", out["key"])
+	assert.Equal(t, "Fix login", out["title"])
+	assert.Equal(t, "https://windshift.example.com/workspaces/7/items/42", out["url"])
+	assert.Equal(t, "Users cannot log in.", out["description"])
+	assert.Equal(t, "WEB-12: Fix login", out["task_title"])
+	assert.Equal(t, false, out["title_shortened"])
+	assert.Empty(t, f.host.created, "the native dialog creates the task, not the plugin")
+	_, found, _ := Store{Host: f.host}.Link(context.Background(), "task-1")
+	assert.False(t, found)
 }
 
-func TestItemsImportShortensLongTitles(t *testing.T) {
+func TestItemsDraftShortensLongTitles(t *testing.T) {
 	for name, title := range map[string]string{
 		"ascii":     "Fix the login flow when users sign in with an expired single sign-on session",
 		"non-ascii": "Überarbeite die Anmeldung für Benutzer mit abgelaufener Sitzung — 認証エラーを修正する",
@@ -341,33 +340,23 @@ func TestItemsImportShortensLongTitles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			itemJSON := mustJSON(t, map[string]any{"data": map[string]any{
 				"id": 42, "key": "WEB-12", "title": title, "workspace_id": 7, "time_project_id": 4,
-				"description": "Users cannot log in.",
+				"description": "Users cannot log in.", "item_type_name": "Bug",
 			}})
 			f := newActionFixture(t, map[string]func(http.ResponseWriter){
 				"GET /rest/api/v2/items/42": reply(200, itemJSON),
 			})
 			f.configure(t, "ws-a")
-			status, out := f.invoke(t, "items.import", "ws-a", "", map[string]any{"item_id": 42})
+			status, out := f.invoke(t, "items.draft", "ws-a", "", map[string]any{"item_id": 42})
 			require.Equal(t, 200, status, out)
 
-			require.Len(t, f.host.created, 1)
-			created := f.host.created[0]
-			assert.LessOrEqual(t, utf8.RuneCountInString(created.Title), maxTaskTitleRunes)
-			assert.True(t, utf8.ValidString(created.Title))
-			assert.True(t, strings.HasPrefix(created.Title, "WEB-12: "), created.Title)
-			assert.True(t, strings.HasSuffix(created.Title, "…"), created.Title)
-			shortened := strings.TrimSuffix(strings.TrimPrefix(created.Title, "WEB-12: "), "…")
-			assert.True(t, strings.HasPrefix(title, shortened), "cut from the start of the title")
-			assert.Contains(t, []byte{' ', ','}, title[len(shortened)], "cut at a word boundary")
-
-			// The full title is kept in the description, above the link, and in the stored link.
-			titleAt := strings.Index(created.Description, title)
-			require.GreaterOrEqual(t, titleAt, 0, created.Description)
-			assert.Less(t, titleAt, strings.Index(created.Description, "Windshift: ["))
-			assert.Contains(t, created.Description, "Users cannot log in.")
-			link, found, _ := Store{Host: f.host}.Link(context.Background(), out["task_id"].(string))
-			require.True(t, found)
-			assert.Equal(t, title, link.ItemTitle)
+			taskTitle := out["task_title"].(string)
+			assert.LessOrEqual(t, utf8.RuneCountInString(taskTitle), maxTaskTitleRunes)
+			assert.True(t, utf8.ValidString(taskTitle))
+			assert.True(t, strings.HasPrefix(taskTitle, "WEB-12: "), taskTitle)
+			assert.True(t, strings.HasSuffix(taskTitle, "…"), taskTitle)
+			assert.Equal(t, true, out["title_shortened"])
+			assert.Equal(t, title, out["title"], "the full item title is returned for the prompt")
+			assert.Equal(t, "Bug", out["type_name"])
 		})
 	}
 }
@@ -401,10 +390,9 @@ func TestLinkRejectsItemsFromOtherWindshiftWorkspaces(t *testing.T) {
 	status, out := f.invoke(t, "settings.save", "ws-a", "", body)
 	require.Equal(t, 200, status, out)
 
-	status, out = f.invoke(t, "items.import", "ws-a", "", map[string]any{"item_id": 42})
+	status, out = f.invoke(t, "items.draft", "ws-a", "", map[string]any{"item_id": 42})
 	assert.Equal(t, 400, status)
 	assert.Contains(t, out["error"], "not in the configured Windshift workspace")
-	assert.Empty(t, f.host.created)
 
 	status, _ = f.invoke(t, "task.link", "ws-a", "task-1", map[string]any{"item_id": 42})
 	assert.Equal(t, 400, status)
@@ -557,7 +545,7 @@ func TestDisabledWorkspaceRefusesItemAndTaskActions(t *testing.T) {
 	require.Equal(t, 200, status)
 	before := len(*f.calls)
 
-	for _, key := range []string{"items.list", "items.import", "windshift.statuses", "windshift.time_projects"} {
+	for _, key := range []string{"items.list", "items.draft", "windshift.statuses", "windshift.time_projects"} {
 		status, out := f.invoke(t, key, "ws-a", "", map[string]any{"item_id": 42})
 		assert.Equal(t, 409, status, key)
 		assert.Contains(t, out["error"], "not enabled", key)
@@ -609,6 +597,17 @@ func TestEveryActionIsDeclaredInTheManifest(t *testing.T) {
 	}
 	adminOnly := regexp.MustCompile(`key: "settings\.enable"\s+scope: "workspace"\s+access: "admin"`)
 	assert.Regexp(t, adminOnly, manifest, "only administrators turn Windshift on or off")
+}
+
+func TestImportIsGoneAndTasksAreNotWritten(t *testing.T) {
+	raw, err := os.ReadFile("../manifest.yaml")
+	require.NoError(t, err)
+	manifest := string(raw)
+	assert.NotContains(t, manifest, `key: "items.import"`)
+	assert.NotContains(t, manifest, "api_write", "the native dialog creates tasks; the plugin only links them")
+	assert.Regexp(t, regexp.MustCompile(`(?m)^\s+user_state: true$`), manifest, "host.storage needs the user_state capability")
+	_, ok := newWindshiftPlugin().actions()["items.import"]
+	assert.False(t, ok)
 }
 
 func (f *actionFixture) lastCall(path string) recordedRequest {

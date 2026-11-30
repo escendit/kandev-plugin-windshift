@@ -12,8 +12,6 @@ import (
 	"github.com/kdlbs/kandev/pluginsdk"
 )
 
-const metadataItemIDKey = "windshift_item_id"
-
 // maxTaskTitleRunes is Kandev's limit on task title length. The plugin SDK
 // does not expose it, so it is mirrored here.
 const maxTaskTitleRunes = 60
@@ -91,7 +89,7 @@ type itemView struct {
 	WorkspaceKey  string        `json:"workspace_key"`
 	WorkspaceName string        `json:"workspace_name"`
 	// Importable reports whether the item is in the configured Windshift
-	// workspace; only those can be imported or linked.
+	// workspace; only those can start or be linked to a task.
 	Importable bool `json:"importable"`
 }
 
@@ -233,8 +231,25 @@ func (p *windshiftPlugin) linkFor(ctx context.Context, workspaceID string, itemI
 	}, item, nil
 }
 
-// itemsImport creates a Kandev task from a Windshift item and links it.
-func (p *windshiftPlugin) itemsImport(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
+// itemDraft is what the UI needs to prefill Kandev's create-task dialog for
+// an item. TaskTitle is already shortened to Kandev's limit; Title stays
+// whole so the prompt can carry it.
+type itemDraft struct {
+	ItemID         int    `json:"item_id"`
+	WorkspaceID    int    `json:"windshift_workspace_id"`
+	Key            string `json:"key"`
+	Title          string `json:"title"`
+	URL            string `json:"url"`
+	Description    string `json:"description"`
+	TypeName       string `json:"type_name"`
+	TaskTitle      string `json:"task_title"`
+	TitleShortened bool   `json:"title_shortened"`
+}
+
+// itemsDraft reads one item of the configured Windshift workspace for the
+// "+ Task" menu. It creates nothing: the user confirms Kandev's own dialog,
+// and the UI links the new task through task.link.
+func (p *windshiftPlugin) itemsDraft(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
 	var in itemRefBody
 	if err := decode(body, &in); err != nil {
 		return nil, err
@@ -247,29 +262,11 @@ func (p *windshiftPlugin) itemsImport(ctx context.Context, actx pluginsdk.Verifi
 		return nil, err
 	}
 	title, shortened := taskTitle(link.ItemKey, link.ItemTitle)
-	var parts []string
-	if shortened {
-		// Kandev limits title length; keep the full item title in the task.
-		parts = append(parts, strings.TrimSpace(link.ItemTitle))
-	}
-	if d := strings.TrimSpace(item.Description); d != "" {
-		parts = append(parts, d)
-	}
-	parts = append(parts, fmt.Sprintf("Windshift: [%s](%s)", link.ItemKey, link.ItemURL))
-	description := strings.Join(parts, "\n\n")
-	task, err := p.Host().Tasks().Create(ctx, pluginsdk.CreateTaskInput{
-		WorkspaceID: actx.WorkspaceID,
-		Title:       title,
-		Description: description,
-		Metadata:    map[string]any{metadataItemIDKey: link.ItemID},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("creating the Kandev task: %w", err)
-	}
-	if err := p.store().SaveLink(ctx, task.ID, link); err != nil {
-		return nil, err
-	}
-	return map[string]any{"task_id": task.ID, "link": link}, nil
+	return itemDraft{
+		ItemID: link.ItemID, WorkspaceID: link.WindshiftWorkspaceID, Key: link.ItemKey, Title: strings.TrimSpace(link.ItemTitle), URL: link.ItemURL,
+		Description: strings.TrimSpace(item.Description), TypeName: item.TypeName,
+		TaskTitle: title, TitleShortened: shortened,
+	}, nil
 }
 
 func (p *windshiftPlugin) taskGet(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {

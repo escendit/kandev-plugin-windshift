@@ -6,7 +6,7 @@ id: "kandev-plugin-windshift"
 api_version: 2
 version: "0.4.0"
 display_name: "Windshift"
-description: "Connects each Kandev workspace to a self-hosted Windshift instance: browse and import items, link them to tasks, close them and book agent time automatically when a task completes."
+description: "Connects each Kandev workspace to a self-hosted Windshift instance: browse items, start Kandev tasks from them with prompt presets, link them to tasks, close them and book agent time automatically when a task completes."
 author: "escendit"
 repo_url: "https://github.com/escendit/kandev-plugin-windshift"
 categories: ["connector", "automation"]
@@ -27,15 +27,17 @@ runtime:
 # Declare only what the backend uses:
 #   events: task.state_changed drives auto-close and auto-book.
 #   state: per-workspace settings and per-task links and ledgers.
+#   user_state: host.storage for each user's browser view, task presets and
+#     last-used repositories.
 #   secrets: one Windshift API token per workspace.
 #   api_read tasks/sessions: task titles and session times for booking.
-#   api_write tasks: importing a Windshift item creates a Kandev task.
+#   (no task writes: Kandev's own create-task dialog creates tasks.)
 capabilities:
   events: ["task.state_changed"]
   state: true
+  user_state: true
   secrets: true
   api_read: ["tasks", "sessions"]
-  api_write: ["tasks"]
 
 # Authenticated browser actions. Kandev verifies the caller and the
 # workspace/task selectors before HandleAction runs. Changing credentials is
@@ -75,7 +77,7 @@ actions:
   - key: "items.list"
     scope: "workspace"
     max_body_bytes: 16384
-  - key: "items.import"
+  - key: "items.draft"
     scope: "workspace"
     max_body_bytes: 16384
   - key: "items.facets"
