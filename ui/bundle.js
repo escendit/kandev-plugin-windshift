@@ -797,6 +797,8 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
       }
     }
 
+    // Edits made before the stored presets arrive would be overwritten.
+    if (!stored.ready) return h("p", { className: "text-muted-foreground text-sm" }, "Loading…");
     const iconOptions = PRESET_ICONS.map((name) => ({ value: name, label: name[0].toUpperCase() + name.slice(1) }));
     return h(
       "div",
@@ -831,7 +833,7 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
         "div",
         { className: "flex flex-wrap gap-2" },
         h(ui.Button, { variant: "outline", size: "sm", onClick: add }, "Add preset"),
-        h(ui.Button, { size: "sm", onClick: save, disabled: saving || !stored.ready }, saving ? "Saving…" : "Save presets"),
+        h(ui.Button, { size: "sm", onClick: save, disabled: saving }, saving ? "Saving…" : "Save presets"),
         h(ui.Button, { variant: "ghost", size: "sm", onClick: () => setDraft(DEFAULT_PRESETS) }, "Reset to defaults"),
       ),
     );
@@ -1475,6 +1477,13 @@ export function makeBrowsePage(host, store = makeEnabledStore(host)) {
   function useTaskLauncher(workspaceId) {
     const [launch, setLaunch] = React.useState(null);
     const [busy, setBusy] = React.useState(false);
+    // A launch belongs to the workspace it started in: switching workspaces
+    // drops an open dialog and any draft still loading.
+    const current = React.useRef(workspaceId);
+    React.useEffect(() => {
+      current.current = workspaceId;
+      setLaunch(null);
+    }, [workspaceId]);
 
     const start = React.useCallback(
       async (item, preset) => {
@@ -1487,8 +1496,9 @@ export function makeBrowsePage(host, store = makeEnabledStore(host)) {
         try {
           const draft = await host.api.invokeAction("items.draft", { workspaceId, body: { item_id: item.id } });
           const record = await readUserValue(host, "workspace", workspaceId, LAUNCH_KEY);
+          if (current.current !== workspaceId) return;
           const remembered = rememberedRepositories(record, draft.windshift_workspace_id, draft.type_name);
-          setLaunch({ draft, context, values: buildDialogValues(draft, preset, remembered, context) });
+          setLaunch({ workspaceId, draft, context, values: buildDialogValues(draft, preset, remembered, context) });
         } catch (err) {
           host.toast?.error?.(errorMessage(err));
         } finally {
@@ -1500,9 +1510,9 @@ export function makeBrowsePage(host, store = makeEnabledStore(host)) {
 
     const onSuccess = React.useCallback(
       async (task, _mode, meta) => {
-        const draft = launch && launch.draft;
+        if (!launch || !task || !task.id) return;
+        const { draft, workspaceId: launchWorkspaceId } = launch;
         setLaunch(null);
-        if (!draft || !task || !task.id) return;
         let linked = true;
         try {
           await host.api.invokeAction("task.link", { taskId: task.id, body: { item_id: draft.item_id } });
@@ -1510,12 +1520,12 @@ export function makeBrowsePage(host, store = makeEnabledStore(host)) {
           linked = false;
           host.toast?.error?.(`Created the task, but linking it to ${draft.key} failed: ${errorMessage(err)}`);
         }
-        const record = await readUserValue(host, "workspace", workspaceId, LAUNCH_KEY);
-        await writeUserValue(host, "workspace", workspaceId, LAUNCH_KEY, rememberLaunch(record, draft.windshift_workspace_id, draft.type_name, task));
+        const record = await readUserValue(host, "workspace", launchWorkspaceId, LAUNCH_KEY);
+        await writeUserValue(host, "workspace", launchWorkspaceId, LAUNCH_KEY, rememberLaunch(record, draft.windshift_workspace_id, draft.type_name, task));
         if (linked) host.toast?.success?.(`Created a task for ${draft.key}`);
         if (!meta || meta.autoFocus !== false) host.navigate?.(`/t/${encodeURIComponent(task.id)}`);
       },
-      [workspaceId, launch],
+      [launch],
     );
 
     const dialog =
@@ -1523,7 +1533,7 @@ export function makeBrowsePage(host, store = makeEnabledStore(host)) {
         ? h(ui.TaskCreateDialog, {
             open: true,
             mode: "create",
-            workspaceId,
+            workspaceId: launch.workspaceId,
             workflowId: launch.context.workflowId,
             defaultStepId: launch.context.defaultStepId,
             steps: launch.context.steps,

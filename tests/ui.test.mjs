@@ -1177,3 +1177,53 @@ test("a preset save that only reaches this browser says so", async () => {
   assert.equal(toasts.at(-1)[0], "error");
   assert.match(toasts.at(-1)[1], /this browser session/);
 });
+
+test("switching workspaces while an item draft loads opens no dialog", async () => {
+  let release;
+  const { host } = browseHost({ "items.draft": () => new Promise((r) => { release = () => r(DRAFT); }) }, { storage: memoryStorage() });
+  let active = "ws-a";
+  const listeners = [];
+  host.context.getActiveWorkspaceId = () => active;
+  host.context.subscribeActiveWorkspace = (fn) => { listeners.push(fn); return () => {}; };
+  host.context.getTaskCreationContext = (id) => ({ ...TASK_CONTEXT, workspaceId: id, workflowId: `wf-${id}` });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const item = root.find((n) => n.type === "li").find((n) => n.type === "button" && n.props["data-preset-id"] === "implement");
+  act(() => { item.props.onClick(); });
+  await settle();
+  active = "ws-b";
+  await act(async () => listeners.forEach((fn) => fn("ws-b")));
+  await settle();
+  await act(async () => release());
+  await settle();
+  assert.equal(dialogOf(host, root), undefined, "ws-a's draft must not open a dialog in ws-b with ws-a's workflow");
+});
+
+test("switching workspaces closes an open create-task dialog", async () => {
+  const { host } = browseHost({}, { storage: memoryStorage() });
+  let active = "ws-a";
+  const listeners = [];
+  host.context.getActiveWorkspaceId = () => active;
+  host.context.subscribeActiveWorkspace = (fn) => { listeners.push(fn); return () => {}; };
+  host.context.getTaskCreationContext = (id) => ({ ...TASK_CONTEXT, workspaceId: id });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  await pickPreset(root, "implement");
+  assert.ok(dialogOf(host, root));
+  active = "ws-b";
+  await act(async () => listeners.forEach((fn) => fn("ws-b")));
+  await settle();
+  assert.equal(dialogOf(host, root), undefined);
+});
+
+test("the preset editor waits for the stored presets, so early edits are not lost", async () => {
+  let release;
+  const storage = memoryStorage();
+  const get = storage.get;
+  storage.get = (...a) => (a[2] === "task.presets"
+    ? new Promise((r) => { release = () => r({ key: "task.presets", value: { v: 1, presets: [{ id: "x", label: "Stored", hint: "", icon: "eye", prompt_template: "p" }] }, updatedAt: "x" }); })
+    : get(...a));
+  const { root } = await renderPresetSettings(storage);
+  assert.equal(root.findAll((n) => n.props && n.props["aria-label"] === "Preset 1 name" && typeof n.type === "string").length, 0, "no editor before the presets load");
+  await act(async () => release());
+  await settle();
+  assert.equal(field(root, "Preset 1 name").props.value, "Stored");
+});
