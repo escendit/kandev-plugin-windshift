@@ -11,7 +11,8 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
 - **Browse and import**: the **Windshift** page lists the workspace's items with
   search and paging, and imports an item as a linked Kandev task.
 - **Task panel**: link a task to an item, close the item (optional comment,
-  allowed statuses only), book agent time, or unlink.
+  allowed statuses only), book agent time, or unlink. Retrying a close that
+  failed after its comment was posted does not post the comment again.
 - **Auto-close** (checkbox): when a linked task completes, the item moves to the
   configured status or the first Done-type status.
 - **Comment on close** (checkbox): posts a short completion comment first.
@@ -21,6 +22,10 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
     15, 30 (default) or 60 minutes, up (default) or to nearest.
   - Worklogs are split per calendar day in the configured timezone; the rounding
     difference goes on the last day.
+  - A day with more than 24h of parallel session time gets one worklog per
+    session, at the session's start time.
+  - Time is booked on the item's time project, or the one it inherits, and
+    otherwise on the workspace's default time project.
   - Each session is booked once, even when a task is reopened and completed again.
   - **Book agent time** in the task panel books only sessions that have ended;
     a running session is booked once it ends. Retrying after a failure never
@@ -54,6 +59,10 @@ Requires Go 1.26+ and Node 20.19+/22.12+.
 npm ci --ignore-scripts
 make sdk-check check-format vet test build
 ```
+
+`make test-e2e` runs the client against a live Windshift; it is skipped
+unless `WINDSHIFT_E2E_URL` and `WINDSHIFT_E2E_TOKEN` are set. See
+[docs/e2e.md](docs/e2e.md) for the full manual end-to-end check.
 
 Packaging uses the backend-owned `plugin-pack` from a Kandev checkout at the
 revision in `.kandev-tooling-ref` (see the template's instructions), or any
