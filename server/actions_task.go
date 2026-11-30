@@ -278,8 +278,7 @@ func (p *windshiftPlugin) taskClose(ctx context.Context, actx pluginsdk.Verified
 	if err != nil {
 		return nil, err
 	}
-	stepPrefix := fmt.Sprintf("manual-close:%d", p.now().UnixNano())
-	if err := svc.closeItem(ctx, tc, in.StatusID, in.Comment, stepPrefix); err != nil {
+	if err := svc.closeItem(ctx, tc, in.StatusID, in.Comment, manualCloseKeys(tc.link.ItemID, in.Comment)); err != nil {
 		return nil, err
 	}
 	return map[string]any{"closed": true, "item_key": tc.link.ItemKey}, nil

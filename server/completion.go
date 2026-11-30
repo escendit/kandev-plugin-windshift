@@ -124,7 +124,7 @@ func (s *CompletionService) completeTask(ctx context.Context, tc *taskContext, e
 		if tc.settings.CommentOnClose {
 			comment = s.completionComment(ctx, tc.taskID)
 		}
-		if err := s.closeItem(ctx, tc, tc.settings.CloseStatusID, comment, e.EventID); err != nil {
+		if err := s.closeItem(ctx, tc, tc.settings.CloseStatusID, comment, eventCloseKeys(e.EventID)); err != nil {
 			return err
 		}
 	}
@@ -161,18 +161,43 @@ func (s *CompletionService) step(ctx context.Context, tc *taskContext, key strin
 	return s.Store.SaveLedger(ctx, tc.taskID, tc.ledger)
 }
 
+// closeKeys names the ledger steps of one close. An empty Transition key
+// runs the transition every time without recording it. With
+// ForgetCommentOnSuccess, the comment step is cleared once the item is
+// closed, so only a retry after a failed transition skips the comment.
+type closeKeys struct {
+	Comment                string
+	Transition             string
+	ForgetCommentOnSuccess bool
+}
+
+// eventCloseKeys are the steps of an auto-close; redelivery of the same
+// event skips both.
+func eventCloseKeys(eventID string) closeKeys {
+	return closeKeys{Comment: eventID + ":comment", Transition: eventID + ":transition"}
+}
+
+// manualCloseKeys are the steps of a close from the task panel. The comment
+// key depends on the item and the text, so retrying the same close after a
+// failed transition does not post the comment again.
+func manualCloseKeys(itemID int, comment string) closeKeys {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\n%s", itemID, strings.TrimSpace(comment))))
+	return closeKeys{Comment: "manual-close:comment:" + hex.EncodeToString(sum[:8]), ForgetCommentOnSuccess: true}
+}
+
 // closeItem posts an optional comment, then moves the item to statusID, or
 // to the first Done-type status when statusID is zero.
-func (s *CompletionService) closeItem(ctx context.Context, tc *taskContext, statusID int, comment, stepPrefix string) error {
-	if comment = strings.TrimSpace(comment); comment != "" {
-		err := s.step(ctx, tc, stepPrefix+":comment", func() error {
+func (s *CompletionService) closeItem(ctx context.Context, tc *taskContext, statusID int, comment string, keys closeKeys) error {
+	comment = strings.TrimSpace(comment)
+	if comment != "" {
+		err := s.step(ctx, tc, keys.Comment, func() error {
 			return tc.client.Comment(ctx, tc.link.ItemID, comment)
 		})
 		if err != nil {
 			return fmt.Errorf("posting the Windshift comment: %w", err)
 		}
 	}
-	err := s.step(ctx, tc, stepPrefix+":transition", func() error {
+	transition := func() error {
 		transitions, err := tc.client.AvailableTransitions(ctx, tc.link.ItemID)
 		if err != nil {
 			return err
@@ -185,9 +210,19 @@ func (s *CompletionService) closeItem(ctx context.Context, tc *taskContext, stat
 			return nil
 		}
 		return tc.client.Transition(ctx, tc.link.ItemID, target.StatusID)
-	})
+	}
+	var err error
+	if keys.Transition == "" {
+		err = transition()
+	} else {
+		err = s.step(ctx, tc, keys.Transition, transition)
+	}
 	if err != nil {
 		return fmt.Errorf("closing %s: %w", tc.link.ItemKey, err)
+	}
+	if comment != "" && keys.ForgetCommentOnSuccess {
+		tc.ledger.UnmarkStep(keys.Comment)
+		return s.Store.SaveLedger(ctx, tc.taskID, tc.ledger)
 	}
 	return nil
 }

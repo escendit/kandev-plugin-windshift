@@ -318,3 +318,8 @@ func (s Store) SaveLedger(ctx context.Context, taskID string, ledger Ledger) err
 	}
 	return s.put(ctx, stateScopeTask, taskID, ledgerKey, ledger)
 }
+
+// UnmarkStep forgets a step, so the next run with the same key repeats it.
+func (l *Ledger) UnmarkStep(key string) {
+	l.CompletedSteps = slices.DeleteFunc(l.CompletedSteps, func(k string) bool { return k == key })
+}
