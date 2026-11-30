@@ -503,10 +503,18 @@ export function makeTaskPanel(host) {
     }, [load]);
 
     // refreshStatus re-reads only the linked item's live status (after a
-    // link or close), keeping the rest of the panel state as it is.
+    // link or close), keeping the rest of the panel state as it is. Only the
+    // latest read is applied, and only while the same item is still linked,
+    // so a slow reply cannot show a previous item's status.
+    const statusSeq = host.React.useRef(0);
     const refreshStatus = host.React.useCallback(async () => {
+      const seq = ++statusSeq.current;
       const result = await host.api.invokeAction("task.get", { taskId }).catch(() => null);
-      setState((prev) => ({ ...prev, item: (result && result.item) || null }));
+      if (seq !== statusSeq.current) return;
+      setState((prev) => {
+        if (!prev || !prev.link || !result || !result.link || result.link.item_id !== prev.link.item_id) return { ...prev, item: null };
+        return { ...prev, item: result.item || null };
+      });
     }, [taskId]);
 
     async function linkItem(item) {
@@ -519,7 +527,7 @@ export function makeTaskPanel(host) {
 
     if (!state && action.error) return h("div", { className: "p-3" }, h(ErrorBox, { message: action.error, onRetry: load }));
     if (!state) return h("p", { className: "p-3 text-sm" }, "Loading…");
-    if (state.link) return h("div", { className: "p-3" }, h(LinkedView, { taskId, link: state.link, item: state.item, onClosed: refreshStatus, onUnlinked: () => setState((prev) => ({ ...prev, link: null, item: null })) }));
+    if (state.link) return h("div", { className: "p-3" }, h(LinkedView, { taskId, link: state.link, item: state.item, onClosed: refreshStatus, onUnlinked: () => { statusSeq.current++; setState((prev) => ({ ...prev, link: null, item: null })); } }));
     return h(
       "div",
       { className: "grid gap-3 p-3" },

@@ -352,3 +352,46 @@ test("relinking shows the new item's status, not the previous one", async () => 
   assert.ok(!coloredBadge(root, "Open"), "the old item's status is gone");
   assert.ok(coloredBadge(root, "Review"), "the new item's status is loaded");
 });
+
+test("a slow status read for a previous item does not overwrite the new item's status", async () => {
+  const itemA = { item_id: 42, item_key: "WEB-12", item_title: "Fix login", item_url: "https://w/42" };
+  const itemB = { item_id: 43, item_key: "WEB-13", item_title: "Other", item_url: "https://w/43" };
+  let link = itemA;
+  let releaseStale;
+  let gets = 0;
+  const { host } = fakeHost({
+    "task.get": () => {
+      gets++;
+      if (gets === 2) {
+        // The read after closing A is slow; it answers with A's status.
+        const stale = { link: itemA, item: { status_name: "Done", status_color: "#22c55e" } };
+        return new Promise((resolve) => { releaseStale = () => resolve(stale); });
+      }
+      return link === itemA
+        ? { link, item: { status_name: "Open", status_color: "#3b82f6" } }
+        : { link, item: { status_name: "Review", status_color: "#a855f7" } };
+    },
+    "task.transitions": { current: "Open", options: [{ status_id: 9, name: "Done", is_done: true, requires_fields: false, color: "#22c55e" }] },
+    "task.close": { closed: true, item_key: "WEB-12" },
+    "task.unlink": () => { link = null; return { link: null }; },
+    "items.list": { items: [{ id: 43, key: "WEB-13", title: "Other", url: "https://w/43" }], page: 1, total_pages: 1 },
+    "task.link": () => { link = itemB; return { link }; },
+  });
+  const Panel = bundle.makeTaskPanel(host);
+  const root = (await render(React.createElement(Panel, { taskId: "task-1", panelId: "p" }))).root;
+
+  await act(async () => button(root, "Close in Windshift").props.onClick());
+  await settle();
+  await act(async () => button(root, "Confirm close").props.onClick());
+  await settle();
+  await act(async () => button(root, "Unlink").props.onClick());
+  await settle();
+  await act(async () => button(root, "Link").props.onClick());
+  await settle();
+  assert.ok(coloredBadge(root, "Review"), "the new item's status is loaded");
+
+  await act(async () => releaseStale());
+  await settle();
+  assert.ok(coloredBadge(root, "Review"), "the new item's status stays");
+  assert.ok(!coloredBadge(root, "Done"), "the stale reply is ignored");
+});
