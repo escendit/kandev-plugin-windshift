@@ -15,6 +15,9 @@ import (
 const (
 	healthKey     = "health"
 	itemsPageSize = 50
+	// liveStatusTimeout bounds the extra Windshift read when the task panel
+	// opens, so a slow instance cannot hold up the panel.
+	liveStatusTimeout = 5 * time.Second
 )
 
 // actionError is a safe, user-facing failure with an HTTP status.

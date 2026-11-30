@@ -454,3 +454,66 @@ func TestConcurrentBookingBooksOnce(t *testing.T) {
 	}
 	assert.Equal(t, 1, worklogs, "simultaneous bookings must not book the same session twice")
 }
+
+func TestActionsPassNormalizedColorsToTheUI(t *testing.T) {
+	f := newActionFixture(t, map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/items": reply(200, `{"data":[{"id":42,"key":"WEB-12","title":"Fix login","status_name":"Open","workspace_id":7,
+			"status_color":"blue","priority_name":"High","priority_color":"#F97316"}],"pagination":{"page":1,"page_size":50,"total_items":1,"total_pages":1}}`),
+		"GET /rest/api/v2/items/42": reply(200, `{"data":{"id":42,"key":"WEB-12","title":"Fix login","workspace_id":7,"time_project_id":4,
+			"status_name":"Open","status_color":"blue","priority_name":"High","priority_color":"orange"}}`),
+		"GET /rest/api/v2/items/42/available-transitions": reply(200, `{"data":{"current_status":"Open","available_transitions":[
+			{"id":1,"name":"Open","category_color":"blue"},{"id":9,"name":"Done","builtin_key":"done","category_color":"green"},
+			{"id":10,"name":"Parked","category_color":"bad;value"}]}}`),
+	})
+	f.configure(t, "ws-a")
+	f.host.tasks["task-1"] = &pluginsdk.Task{ID: "task-1", WorkspaceID: "ws-a", Title: "Kandev: fix login"}
+
+	status, out := f.invoke(t, "items.list", "ws-a", "", map[string]any{})
+	require.Equal(t, 200, status, out)
+	item := out["items"].([]any)[0].(map[string]any)
+	assert.Equal(t, "#3b82f6", item["status_color"])
+	assert.Equal(t, "High", item["priority_name"])
+	assert.Equal(t, "#f97316", item["priority_color"])
+
+	status, out = f.invoke(t, "task.link", "ws-a", "task-1", map[string]any{"item_id": 42})
+	require.Equal(t, 200, status, out)
+
+	status, out = f.invoke(t, "task.get", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status, out)
+	require.NotNil(t, out["link"])
+	assert.Equal(t, map[string]any{
+		"status_name": "Open", "status_color": "#3b82f6", "priority_name": "High", "priority_color": "#f97316", "done": false,
+	}, out["item"], "task.get reads the item's live status")
+
+	status, out = f.invoke(t, "task.transitions", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status, out)
+	options := out["options"].([]any)
+	require.Len(t, options, 2)
+	assert.Equal(t, "#22c55e", options[0].(map[string]any)["color"])
+	assert.Equal(t, "", options[1].(map[string]any)["color"], "an invalid color is dropped")
+}
+
+func TestTaskGetStillLoadsWhenWindshiftFails(t *testing.T) {
+	var failing bool // requests are served one at a time by fakeWindshift
+	item := reply(200, `{"data":{"id":42,"key":"WEB-12","title":"Fix login","workspace_id":7,"time_project_id":4}}`)
+	f := newActionFixture(t, map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/items/42": func(w http.ResponseWriter) {
+			if failing {
+				reply(500, `oops`)(w)
+				return
+			}
+			item(w)
+		},
+	})
+	f.configure(t, "ws-a")
+	f.host.tasks["task-1"] = &pluginsdk.Task{ID: "task-1", WorkspaceID: "ws-a", Title: "Kandev: fix login"}
+	status, out := f.invoke(t, "task.link", "ws-a", "task-1", map[string]any{"item_id": 42})
+	require.Equal(t, 200, status, out)
+
+	failing = true
+	status, out = f.invoke(t, "task.get", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status, out)
+	assert.NotNil(t, out["link"], "the link still loads")
+	assert.Contains(t, out, "item")
+	assert.Nil(t, out["item"], "the live status is left out")
+}
