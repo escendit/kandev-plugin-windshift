@@ -1,0 +1,311 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/kdlbs/kandev/pluginsdk"
+)
+
+const (
+	healthKey     = "health"
+	itemsPageSize = 50
+)
+
+// actionError is a safe, user-facing failure with an HTTP status.
+type actionError struct {
+	status  int
+	message string
+}
+
+func (e *actionError) Error() string { return e.message }
+
+func badRequest(format string, args ...any) error {
+	return &actionError{status: http.StatusBadRequest, message: fmt.Sprintf(format, args...)}
+}
+
+type actionFunc func(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error)
+
+func (p *windshiftPlugin) actions() map[string]actionFunc {
+	return map[string]actionFunc{
+		"settings.get":            p.settingsGet,
+		"settings.save":           p.settingsSave,
+		"settings.check":          p.settingsCheck,
+		"settings.disconnect":     p.settingsDisconnect,
+		"windshift.workspaces":    p.windshiftWorkspaces,
+		"windshift.statuses":      p.windshiftStatuses,
+		"windshift.time_projects": p.windshiftTimeProjects,
+		"items.list":              p.itemsList,
+		"items.import":            p.itemsImport,
+		"task.get":                p.taskGet,
+		"task.link":               p.taskLink,
+		"task.unlink":             p.taskUnlink,
+		"task.transitions":        p.taskTransitions,
+		"task.close":              p.taskClose,
+		"task.book":               p.taskBook,
+	}
+}
+
+// HandleAction serves the manifest's declared actions. Kandev has already
+// authenticated the caller and verified the workspace and task selectors.
+func (p *windshiftPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginActionRequest) (*pluginsdk.PluginActionResponse, error) {
+	fn, ok := p.actions()[req.ActionKey]
+	if !ok {
+		return jsonResponse(http.StatusNotFound, map[string]string{"error": "unknown action"}), nil
+	}
+	if p.Host() == nil {
+		return jsonResponse(http.StatusServiceUnavailable, map[string]string{"error": "plugin host is not ready"}), nil
+	}
+	if req.Context.WorkspaceID == "" {
+		return jsonResponse(http.StatusBadRequest, map[string]string{"error": "a workspace is required"}), nil
+	}
+	if strings.HasPrefix(req.ActionKey, "task.") && req.Context.TaskID == "" {
+		return jsonResponse(http.StatusBadRequest, map[string]string{"error": "a task is required"}), nil
+	}
+	result, err := fn(ctx, req.Context, req.Body)
+	if err != nil {
+		status, message := classifyError(err)
+		return jsonResponse(status, map[string]string{"error": message}), nil
+	}
+	return jsonResponse(http.StatusOK, result), nil
+}
+
+func classifyError(err error) (int, string) {
+	var ae *actionError
+	var api *APIError
+	switch {
+	case errors.As(err, &ae):
+		return ae.status, ae.message
+	case errors.Is(err, ErrNotLinked), errors.Is(err, ErrNotConfigured):
+		return http.StatusConflict, err.Error()
+	case errors.As(err, &api) && api.IsAuth():
+		return http.StatusBadGateway, fmt.Sprintf("Windshift rejected the API token (HTTP %d). Check the token and its scopes.", api.Status)
+	case errors.As(err, &api):
+		return http.StatusBadGateway, err.Error()
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return http.StatusGatewayTimeout, "the request timed out"
+	default:
+		return http.StatusInternalServerError, err.Error()
+	}
+}
+
+func jsonResponse(status int, v any) *pluginsdk.PluginActionResponse {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		status, raw = http.StatusInternalServerError, []byte(`{"error":"could not encode the response"}`)
+	}
+	return &pluginsdk.PluginActionResponse{
+		Status: status, Body: raw,
+		Headers: map[string]string{"Content-Type": "application/json", "Cache-Control": "no-store"},
+	}
+}
+
+func decode(body []byte, out any) error {
+	if len(body) == 0 || string(body) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return badRequest("invalid request body")
+	}
+	return nil
+}
+
+// ---------- Settings ----------
+
+type health struct {
+	OK        bool   `json:"ok"`
+	Message   string `json:"message"`
+	CheckedAt string `json:"checked_at"`
+}
+
+func (p *windshiftPlugin) settingsGet(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
+	store := p.store()
+	settings, found, err := store.LoadSettings(ctx, actx.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	token, err := store.Token(ctx, actx.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var h *health
+	var stored health
+	if ok, err := store.get(ctx, stateScopeWorkspace, actx.WorkspaceID, healthKey, &stored); err == nil && ok {
+		h = &stored
+	}
+	return map[string]any{"configured": found && token != "", "token_set": token != "", "settings": settings, "health": h}, nil
+}
+
+type saveSettingsBody struct {
+	Settings WorkspaceSettings `json:"settings"`
+	Token    string            `json:"token"`
+}
+
+func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
+	in := saveSettingsBody{Settings: DefaultSettings()}
+	if err := decode(body, &in); err != nil {
+		return nil, err
+	}
+	in.Settings.BaseURL = strings.TrimRight(strings.TrimSpace(in.Settings.BaseURL), "/")
+	if err := in.Settings.Validate(); err != nil {
+		return nil, badRequest("%s", err.Error())
+	}
+	store := p.store()
+	token, err := p.resolveToken(ctx, actx.WorkspaceID, in.Settings.BaseURL, in.Token)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.newClient(in.Settings.BaseURL, token).ListWorkspaces(ctx); err != nil {
+		return nil, err
+	}
+	if err := store.SaveToken(ctx, actx.WorkspaceID, token); err != nil {
+		return nil, err
+	}
+	if err := store.SaveSettings(ctx, actx.WorkspaceID, in.Settings); err != nil {
+		return nil, err
+	}
+	p.recordHealth(ctx, actx.WorkspaceID, nil)
+	return p.settingsGet(ctx, actx, nil)
+}
+
+func (p *windshiftPlugin) settingsCheck(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
+	client, _, err := p.workspaceClient(ctx, actx.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	_, probeErr := client.ListWorkspaces(ctx)
+	h := p.recordHealth(ctx, actx.WorkspaceID, probeErr)
+	return map[string]any{"health": h}, nil
+}
+
+func (p *windshiftPlugin) recordHealth(ctx context.Context, workspaceID string, probeErr error) health {
+	h := health{OK: probeErr == nil, Message: "Connected", CheckedAt: p.now().UTC().Format(time.RFC3339)}
+	if probeErr != nil {
+		_, h.Message = classifyError(probeErr)
+	}
+	_ = p.store().put(ctx, stateScopeWorkspace, workspaceID, healthKey, h)
+	return h
+}
+
+func (p *windshiftPlugin) settingsDisconnect(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
+	store := p.store()
+	if err := store.Disconnect(ctx, actx.WorkspaceID); err != nil {
+		return nil, err
+	}
+	_ = store.Host.DeleteState(ctx, stateScopeWorkspace, actx.WorkspaceID, healthKey)
+	return map[string]any{"configured": false}, nil
+}
+
+// resolveToken returns the entered token, or the stored one when the field
+// is blank. The stored token is only reused for the URL it was saved with,
+// so changing the URL can never send it to a different host.
+func (p *windshiftPlugin) resolveToken(ctx context.Context, workspaceID, baseURL, entered string) (string, error) {
+	if token := strings.TrimSpace(entered); token != "" {
+		return token, nil
+	}
+	store := p.store()
+	settings, found, err := store.LoadSettings(ctx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	token, err := store.Token(ctx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	if token == "" {
+		return "", badRequest("enter a Windshift API token")
+	}
+	if !found || settings.BaseURL != baseURL {
+		return "", badRequest("enter the API token again: the stored token is only used with the saved Windshift URL")
+	}
+	return token, nil
+}
+
+// workspaceClient builds a client from the workspace's saved connection.
+func (p *windshiftPlugin) workspaceClient(ctx context.Context, workspaceID string) (*WindshiftClient, WorkspaceSettings, error) {
+	store := p.store()
+	settings, found, err := store.LoadSettings(ctx, workspaceID)
+	if err != nil {
+		return nil, settings, err
+	}
+	token, err := store.Token(ctx, workspaceID)
+	if err != nil {
+		return nil, settings, err
+	}
+	if !found || token == "" {
+		return nil, settings, ErrNotConfigured
+	}
+	return p.newClient(settings.BaseURL, token), settings, nil
+}
+
+// ---------- Windshift lookups ----------
+
+type credentialsBody struct {
+	BaseURL string `json:"base_url"`
+	Token   string `json:"token"`
+}
+
+// windshiftWorkspaces lists Windshift workspaces, using credentials from the
+// settings form when given so the picker works before the first save.
+func (p *windshiftPlugin) windshiftWorkspaces(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
+	var in credentialsBody
+	if err := decode(body, &in); err != nil {
+		return nil, err
+	}
+	settings, _, err := p.store().LoadSettings(ctx, actx.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	base := strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+	if base == "" {
+		base = settings.BaseURL
+	}
+	if err := validateBaseURL(base); err != nil {
+		return nil, badRequest("%s", err.Error())
+	}
+	token, err := p.resolveToken(ctx, actx.WorkspaceID, base, in.Token)
+	if err != nil {
+		return nil, err
+	}
+	workspaces, err := p.newClient(base, token).ListWorkspaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"workspaces": nonNil(workspaces)}, nil
+}
+
+func (p *windshiftPlugin) windshiftStatuses(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
+	client, settings, err := p.workspaceClient(ctx, actx.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	statuses, err := client.ListStatuses(ctx, settings.WindshiftWorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"statuses": nonNil(statuses)}, nil
+}
+
+func (p *windshiftPlugin) windshiftTimeProjects(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
+	client, settings, err := p.workspaceClient(ctx, actx.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	projects, err := client.ListTimeProjects(ctx, settings.WindshiftWorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"time_projects": nonNil(projects)}, nil
+}
+
+func nonNil[T any](items []T) []T {
+	if items == nil {
+		return []T{}
+	}
+	return items
+}

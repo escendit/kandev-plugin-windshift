@@ -1,0 +1,161 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type recordedRequest struct {
+	Method, Path, Query, Auth string
+	Body                      map[string]any
+}
+
+func fakeWindshift(t *testing.T, routes map[string]func(w http.ResponseWriter)) (*WindshiftClient, *[]recordedRequest) {
+	t.Helper()
+	var calls []recordedRequest
+	var mu sync.Mutex // requests may arrive concurrently
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		rec := recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization")}
+		if raw, _ := io.ReadAll(r.Body); len(raw) > 0 {
+			require.NoError(t, json.Unmarshal(raw, &rec.Body))
+		}
+		calls = append(calls, rec)
+		handler, ok := routes[r.Method+" "+r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"no route"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		handler(w)
+	}))
+	t.Cleanup(srv.Close)
+	return NewWindshiftClient(srv.URL, "crw_test", srv.Client()), &calls
+}
+
+func reply(status int, body string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+func TestClientListItemsSendsFiltersAndToken(t *testing.T) {
+	client, calls := fakeWindshift(t, map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/items": reply(200, `{"data":[{"id":42,"key":"WEB-12","title":"Fix login","status_name":"In Progress",
+			"workspace_id":7,"time_project_id":4,"completed_at":null}],"pagination":{"page":2,"page_size":25,"total_items":26,"total_pages":2}}`),
+	})
+	page, err := client.ListItems(context.Background(), ItemQuery{WorkspaceID: 7, Search: "login", Page: 2, PageSize: 25})
+	require.NoError(t, err)
+
+	require.Len(t, *calls, 1)
+	call := (*calls)[0]
+	assert.Equal(t, "Bearer crw_test", call.Auth)
+	assert.Contains(t, call.Query, "workspace_id=7")
+	assert.Contains(t, call.Query, "search=login")
+	assert.Contains(t, call.Query, "page=2")
+	assert.Contains(t, call.Query, "page_size=25")
+	assert.Contains(t, call.Query, "sort=-updated_at")
+
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, Item{ID: 42, Key: "WEB-12", Title: "Fix login", StatusName: "In Progress", WorkspaceID: 7, TimeProjectID: 4}, page.Items[0])
+	assert.Equal(t, 2, page.TotalPages)
+	assert.Equal(t, 26, page.TotalItems)
+}
+
+func TestClientTransitionsCommentAndWorklog(t *testing.T) {
+	client, calls := fakeWindshift(t, map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/items/42/available-transitions": reply(200, `{"data":{"current_status":"In Progress","available_transitions":[
+			{"id":2,"name":"In Progress","builtin_key":"in_progress","value":"in_progress"},
+			{"id":9,"name":"Done","builtin_key":"done","value":"done"},
+			{"id":11,"name":"Rejected","builtin_key":"","value":"rejected","screen":{"id":1,"name":"s","field_count":1,"required_field_count":1}}]}}`),
+		"POST /rest/api/v2/items/42/transition": reply(200, `{"data":{"no_op":false}}`),
+		"POST /rest/api/v2/items/42/comments":   reply(201, `{"data":{"id":5}}`),
+		"POST /rest/api/v2/time/worklogs":       reply(201, `{"data":{"id":77}}`),
+	})
+	ctx := context.Background()
+
+	transitions, err := client.AvailableTransitions(ctx, 42)
+	require.NoError(t, err)
+	assert.Equal(t, "In Progress", transitions.Current)
+	assert.Equal(t, []Transition{
+		{StatusID: 2, Name: "In Progress", BuiltinKey: "in_progress", Value: "in_progress"},
+		{StatusID: 9, Name: "Done", BuiltinKey: "done", Value: "done"},
+		{StatusID: 11, Name: "Rejected", Value: "rejected", RequiresFields: true},
+	}, transitions.Options)
+
+	require.NoError(t, client.Transition(ctx, 42, 9))
+	require.NoError(t, client.Comment(ctx, 42, "Shipped"))
+	id, err := client.CreateWorklog(ctx, WorklogRequest{
+		ProjectID: 4, ItemID: 42, Date: "2026-11-29", StartTime: "08:00", EndTime: "09:00",
+		DurationMinutes: 60, Timezone: "Europe/Zurich", Description: "Fix login",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 77, id)
+
+	got := *calls
+	assert.Equal(t, map[string]any{"to_status_id": float64(9), "fields": map[string]any{}}, got[1].Body)
+	assert.Equal(t, map[string]any{"content": "Shipped", "is_private": false}, got[2].Body)
+	assert.Equal(t, map[string]any{
+		"project_id": float64(4), "item_id": float64(42), "date": "2026-11-29", "start_time": "08:00",
+		"end_time": "09:00", "duration": "", "duration_minutes": float64(60), "timezone": "Europe/Zurich",
+		"description": "Fix login",
+	}, got[3].Body)
+}
+
+func TestClientWorkspacesAndTimeProjects(t *testing.T) {
+	client, _ := fakeWindshift(t, map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/workspaces": reply(200, `{"data":[{"id":7,"key":"WEB","name":"Web","active":true,"is_template":false},
+			{"id":8,"key":"TPL","name":"Tpl","active":true,"is_template":true}],"pagination":{"page":1,"page_size":200,"total_items":2,"total_pages":1}}`),
+		"GET /rest/api/v2/workspaces/7/time-projects": reply(200, `{"data":[{"id":4,"name":"Acme","status":"Active"},{"id":5,"name":"Old","status":"Archived"}]}`),
+	})
+	ctx := context.Background()
+	workspaces, err := client.ListWorkspaces(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []Workspace{{ID: 7, Key: "WEB", Name: "Web"}}, workspaces)
+
+	projects, err := client.ListTimeProjects(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, []TimeProject{{ID: 4, Name: "Acme"}}, projects)
+}
+
+func TestClientMapsErrors(t *testing.T) {
+	client, _ := fakeWindshift(t, map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/workspaces":                    reply(401, `{"error":{"code":"unauthenticated","message":"bad token"}}`),
+		"POST /rest/api/v2/items/1/transition":           reply(422, `{"error":{"code":"invalid_request","message":"transition not allowed"}}`),
+		"GET /rest/api/v2/items/1/available-transitions": reply(500, `oops`),
+	})
+	ctx := context.Background()
+
+	_, err := client.ListWorkspaces(ctx)
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, 401, apiErr.Status)
+	assert.True(t, apiErr.IsAuth())
+
+	err = client.Transition(ctx, 1, 9)
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, "transition not allowed", apiErr.Message)
+	assert.False(t, apiErr.IsAuth())
+
+	_, err = client.AvailableTransitions(ctx, 1)
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, 500, apiErr.Status)
+	assert.NotContains(t, err.Error(), "crw_test", "errors must never leak the token")
+}
+
+func TestNewWindshiftClientNormalizesBaseURL(t *testing.T) {
+	client := NewWindshiftClient("https://windshift.example.com/", "t", nil)
+	assert.Equal(t, "https://windshift.example.com/rest/api/v2/items", client.url("/items"))
+	assert.Equal(t, "https://windshift.example.com/workspaces/7/items/42", itemWebURL("https://windshift.example.com/", 7, 42))
+}

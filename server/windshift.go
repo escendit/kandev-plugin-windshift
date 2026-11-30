@@ -1,0 +1,386 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	apiPrefix       = "/rest/api/v2"
+	maxResponseBody = 4 << 20
+)
+
+// WindshiftClient calls the Windshift REST v2 API with a bearer token.
+type WindshiftClient struct {
+	base  string
+	token string
+	http  *http.Client
+}
+
+// NewWindshiftClient builds a client for one instance. A nil http.Client
+// uses a client with a bounded timeout.
+func NewWindshiftClient(baseURL, token string, hc *http.Client) *WindshiftClient {
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	return &WindshiftClient{base: strings.TrimRight(baseURL, "/"), token: token, http: hc}
+}
+
+func (c *WindshiftClient) url(path string) string { return c.base + apiPrefix + path }
+
+// itemWebURL is an item's page under a Windshift instance origin.
+func itemWebURL(baseURL string, workspaceID, itemID int) string {
+	return fmt.Sprintf("%s/workspaces/%d/items/%d", strings.TrimRight(baseURL, "/"), workspaceID, itemID)
+}
+
+// APIError is a non-2xx Windshift response. It never contains the token.
+type APIError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *APIError) Error() string {
+	if e.Message != "" {
+		return fmt.Sprintf("windshift: HTTP %d: %s", e.Status, e.Message)
+	}
+	return fmt.Sprintf("windshift: HTTP %d", e.Status)
+}
+
+// IsAuth reports whether the token was rejected or lacks permission.
+func (e *APIError) IsAuth() bool {
+	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
+}
+
+func (c *WindshiftClient) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
+	target := c.url(path)
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("windshift: encode request: %w", err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, reader)
+	if err != nil {
+		return fmt.Errorf("windshift: build request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("windshift: %s %s: %w", method, path, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	if err != nil {
+		return fmt.Errorf("windshift: read response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return parseAPIError(resp.StatusCode, raw)
+	}
+	if out == nil || len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("windshift: decode %s response: %w", path, err)
+	}
+	return nil
+}
+
+func parseAPIError(status int, raw []byte) error {
+	apiErr := &APIError{Status: status}
+	var envelope struct {
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+	}
+	if json.Unmarshal(raw, &envelope) == nil {
+		var structured struct{ Code, Message string }
+		if json.Unmarshal(envelope.Error, &structured) == nil {
+			apiErr.Code, apiErr.Message = structured.Code, structured.Message
+		} else {
+			_ = json.Unmarshal(envelope.Error, &apiErr.Code)
+		}
+		if apiErr.Message == "" {
+			apiErr.Message = envelope.Message
+		}
+	}
+	if len(apiErr.Message) > 300 {
+		apiErr.Message = apiErr.Message[:300]
+	}
+	return apiErr
+}
+
+type pagination struct {
+	Page       int `json:"page"`
+	PageSize   int `json:"page_size"`
+	TotalItems int `json:"total_items"`
+	TotalPages int `json:"total_pages"`
+}
+
+// Item is the subset of a Windshift work item the plugin uses.
+type Item struct {
+	ID            int
+	WorkspaceID   int
+	TimeProjectID int
+	Key           string
+	Title         string
+	Description   string
+	StatusName    string
+	Done          bool
+}
+
+type rawItem struct {
+	ID            int     `json:"id"`
+	WorkspaceID   int     `json:"workspace_id"`
+	TimeProjectID *int    `json:"time_project_id"`
+	Key           string  `json:"key"`
+	Title         string  `json:"title"`
+	Description   string  `json:"description"`
+	StatusName    string  `json:"status_name"`
+	CompletedAt   *string `json:"completed_at"`
+}
+
+func (r rawItem) item() Item {
+	it := Item{
+		ID: r.ID, WorkspaceID: r.WorkspaceID, Key: r.Key, Title: r.Title, Description: r.Description,
+		StatusName: r.StatusName, Done: r.CompletedAt != nil,
+	}
+	if r.TimeProjectID != nil {
+		it.TimeProjectID = *r.TimeProjectID
+	}
+	return it
+}
+
+// ItemQuery filters the item list.
+type ItemQuery struct {
+	WorkspaceID int
+	Search      string
+	Page        int
+	PageSize    int
+}
+
+// ItemPage is one page of items.
+type ItemPage struct {
+	Items      []Item
+	TotalPages int
+	TotalItems int
+}
+
+// ListItems returns items newest-updated first.
+func (c *WindshiftClient) ListItems(ctx context.Context, q ItemQuery) (*ItemPage, error) {
+	query := url.Values{"sort": {"-updated_at"}}
+	if q.WorkspaceID > 0 {
+		query.Set("workspace_id", strconv.Itoa(q.WorkspaceID))
+	}
+	if q.Page > 0 {
+		query.Set("page", strconv.Itoa(q.Page))
+	}
+	if q.PageSize > 0 {
+		query.Set("page_size", strconv.Itoa(q.PageSize))
+	}
+	if s := strings.TrimSpace(q.Search); s != "" {
+		query.Set("search", s)
+	}
+	var out struct {
+		Data       []rawItem  `json:"data"`
+		Pagination pagination `json:"pagination"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/items", query, nil, &out); err != nil {
+		return nil, err
+	}
+	page := &ItemPage{TotalPages: out.Pagination.TotalPages, TotalItems: out.Pagination.TotalItems}
+	for _, r := range out.Data {
+		page.Items = append(page.Items, r.item())
+	}
+	return page, nil
+}
+
+// GetItem reads one item.
+func (c *WindshiftClient) GetItem(ctx context.Context, itemID int) (*Item, error) {
+	var out struct {
+		Data rawItem `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/items/%d", itemID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	it := out.Data.item()
+	return &it, nil
+}
+
+// Transition is one status an item may move to. StatusID is the value for
+// Transition's to_status_id.
+type Transition struct {
+	StatusID       int
+	Name           string
+	BuiltinKey     string
+	Value          string
+	RequiresFields bool
+}
+
+// Transitions lists the statuses allowed from the item's current status.
+type Transitions struct {
+	Current string
+	Options []Transition
+}
+
+// AvailableTransitions lists allowed target statuses, including the current one.
+func (c *WindshiftClient) AvailableTransitions(ctx context.Context, itemID int) (*Transitions, error) {
+	var out struct {
+		Data struct {
+			Current string `json:"current_status"`
+			Options []struct {
+				ID         int    `json:"id"`
+				Name       string `json:"name"`
+				BuiltinKey string `json:"builtin_key"`
+				Value      string `json:"value"`
+				Screen     *struct {
+					RequiredFieldCount int `json:"required_field_count"`
+				} `json:"screen"`
+			} `json:"available_transitions"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/items/%d/available-transitions", itemID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	result := &Transitions{Current: out.Data.Current}
+	for _, o := range out.Data.Options {
+		result.Options = append(result.Options, Transition{
+			StatusID: o.ID, Name: o.Name, BuiltinKey: o.BuiltinKey, Value: o.Value,
+			RequiresFields: o.Screen != nil && o.Screen.RequiredFieldCount > 0,
+		})
+	}
+	return result, nil
+}
+
+// Transition moves an item to a status.
+func (c *WindshiftClient) Transition(ctx context.Context, itemID, statusID int) error {
+	body := map[string]any{"to_status_id": statusID, "fields": map[string]any{}}
+	return c.do(ctx, http.MethodPost, fmt.Sprintf("/items/%d/transition", itemID), nil, body, nil)
+}
+
+// Comment posts a public comment on an item.
+func (c *WindshiftClient) Comment(ctx context.Context, itemID int, content string) error {
+	body := map[string]any{"content": content, "is_private": false}
+	return c.do(ctx, http.MethodPost, fmt.Sprintf("/items/%d/comments", itemID), nil, body, nil)
+}
+
+// WorklogRequest is one time entry. Times are local HH:MM in Timezone.
+type WorklogRequest struct {
+	ProjectID       int
+	ItemID          int
+	Date            string
+	StartTime       string
+	EndTime         string
+	DurationMinutes int
+	Timezone        string
+	Description     string
+}
+
+// CreateWorklog books a time entry and returns its id.
+func (c *WindshiftClient) CreateWorklog(ctx context.Context, r WorklogRequest) (int, error) {
+	body := map[string]any{
+		"project_id": r.ProjectID, "item_id": r.ItemID, "date": r.Date,
+		"start_time": r.StartTime, "end_time": r.EndTime, "duration": "",
+		"duration_minutes": r.DurationMinutes, "timezone": r.Timezone, "description": r.Description,
+	}
+	var out struct {
+		Data struct {
+			ID int `json:"id"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/time/worklogs", nil, body, &out); err != nil {
+		return 0, err
+	}
+	return out.Data.ID, nil
+}
+
+// Workspace is a Windshift workspace.
+type Workspace struct {
+	ID   int    `json:"id"`
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+// ListWorkspaces returns active, non-template workspaces visible to the token.
+func (c *WindshiftClient) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
+	var out struct {
+		Data []struct {
+			ID         int    `json:"id"`
+			Key        string `json:"key"`
+			Name       string `json:"name"`
+			Active     bool   `json:"active"`
+			IsTemplate bool   `json:"is_template"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/workspaces", url.Values{"page_size": {"200"}}, nil, &out); err != nil {
+		return nil, err
+	}
+	var result []Workspace
+	for _, w := range out.Data {
+		if w.Active && !w.IsTemplate {
+			result = append(result, Workspace{ID: w.ID, Key: w.Key, Name: w.Name})
+		}
+	}
+	return result, nil
+}
+
+// TimeProject is a Windshift time-tracking project.
+type TimeProject struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+// ListTimeProjects returns active time projects of a workspace.
+func (c *WindshiftClient) ListTimeProjects(ctx context.Context, workspaceID int) ([]TimeProject, error) {
+	var out struct {
+		Data []struct {
+			ID     int    `json:"id"`
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/workspaces/%d/time-projects", workspaceID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	var result []TimeProject
+	for _, p := range out.Data {
+		if p.Status == "" || p.Status == "Active" {
+			result = append(result, TimeProject{ID: p.ID, Name: p.Name})
+		}
+	}
+	return result, nil
+}
+
+// Status is a workspace status, used to pick the auto-close target.
+type Status struct {
+	ID         int    `json:"id"`
+	Name       string `json:"name"`
+	BuiltinKey string `json:"builtin_key"`
+}
+
+// ListStatuses returns a workspace's statuses.
+func (c *WindshiftClient) ListStatuses(ctx context.Context, workspaceID int) ([]Status, error) {
+	var out struct {
+		Data []Status `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/workspaces/%d/statuses", workspaceID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Data, nil
+}
