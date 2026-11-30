@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -414,6 +416,7 @@ func TestActionErrors(t *testing.T) {
 	status, _ := f.invoke(t, "nope", "ws-a", "", nil)
 	assert.Equal(t, 404, status)
 
+	require.NoError(t, Store{Host: f.host}.SetEnabled(context.Background(), "ws-a", true))
 	status, out := f.invoke(t, "items.list", "ws-a", "", nil)
 	assert.Equal(t, 409, status)
 	assert.Contains(t, out["error"], "not configured")
@@ -516,4 +519,93 @@ func TestTaskGetStillLoadsWhenWindshiftFails(t *testing.T) {
 	assert.NotNil(t, out["link"], "the link still loads")
 	assert.Contains(t, out, "item")
 	assert.Nil(t, out["item"], "the live status is left out")
+}
+
+func TestSettingsEnableTogglesPerWorkspace(t *testing.T) {
+	f := newActionFixture(t)
+
+	status, out := f.invoke(t, "settings.enabled", "ws-a", "", nil)
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, false, out["enabled"], "off by default")
+	_, out = f.invoke(t, "settings.get", "ws-a", "", nil)
+	assert.Equal(t, false, out["enabled"])
+
+	status, out = f.invoke(t, "settings.enable", "ws-a", "", map[string]any{"enabled": true})
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, true, out["enabled"], "returns the settings.get payload")
+	assert.Equal(t, false, out["configured"])
+
+	_, out = f.invoke(t, "settings.enabled", "ws-a", "", nil)
+	assert.Equal(t, true, out["enabled"])
+	_, out = f.invoke(t, "settings.enabled", "ws-b", "", nil)
+	assert.Equal(t, false, out["enabled"], "other workspaces are unaffected")
+
+	status, out = f.invoke(t, "settings.enable", "ws-a", "", map[string]any{})
+	assert.Equal(t, 400, status, "enabled is required")
+	assert.Contains(t, out["error"], "enabled")
+}
+
+func TestDisabledWorkspaceRefusesItemAndTaskActions(t *testing.T) {
+	f := newActionFixture(t)
+	f.configure(t, "ws-a")
+	f.host.tasks["task-1"] = &pluginsdk.Task{ID: "task-1", WorkspaceID: "ws-a", Title: "Kandev: fix login"}
+	status, _ := f.invoke(t, "task.link", "ws-a", "task-1", map[string]any{"item_id": 42})
+	require.Equal(t, 200, status)
+
+	status, _ = f.invoke(t, "settings.enable", "ws-a", "", map[string]any{"enabled": false})
+	require.Equal(t, 200, status)
+	before := len(*f.calls)
+
+	for _, key := range []string{"items.list", "items.import", "windshift.statuses", "windshift.time_projects"} {
+		status, out := f.invoke(t, key, "ws-a", "", map[string]any{"item_id": 42})
+		assert.Equal(t, 409, status, key)
+		assert.Contains(t, out["error"], "not enabled", key)
+	}
+	for _, key := range []string{"task.link", "task.unlink", "task.transitions", "task.close", "task.book"} {
+		status, out := f.invoke(t, key, "ws-a", "task-1", map[string]any{"item_id": 42, "status_id": 9})
+		assert.Equal(t, 409, status, key)
+		assert.Contains(t, out["error"], "not enabled", key)
+	}
+	assert.Len(t, *f.calls, before, "nothing reaches Windshift")
+
+	status, out := f.invoke(t, "task.get", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status, "an open task panel gets a quiet answer")
+	assert.Equal(t, false, out["enabled"])
+	assert.Nil(t, out["link"])
+
+	// Settings keep working while disabled.
+	status, out = f.invoke(t, "settings.get", "ws-a", "", nil)
+	require.Equal(t, 200, status)
+	assert.Equal(t, true, out["configured"], "the connection is kept")
+	assert.Equal(t, false, out["enabled"])
+	status, _ = f.invoke(t, "settings.check", "ws-a", "", nil)
+	assert.Equal(t, 200, status)
+	status, _ = f.invoke(t, "windshift.workspaces", "ws-a", "", nil)
+	assert.Equal(t, 200, status)
+	status, _ = f.invoke(t, "settings.save", "ws-a", "", settingsBody(""))
+	assert.Equal(t, 200, status)
+
+	// Turning it back on restores everything, including the link.
+	status, _ = f.invoke(t, "settings.enable", "ws-a", "", map[string]any{"enabled": true})
+	require.Equal(t, 200, status)
+	status, out = f.invoke(t, "task.get", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status)
+	assert.Equal(t, true, out["enabled"])
+	assert.Equal(t, "WEB-12", out["link"].(map[string]any)["item_key"])
+	status, _ = f.invoke(t, "items.list", "ws-a", "", nil)
+	assert.Equal(t, 200, status)
+
+	status, _ = f.invoke(t, "settings.disconnect", "ws-a", "", nil)
+	assert.Equal(t, 200, status)
+}
+
+func TestEveryActionIsDeclaredInTheManifest(t *testing.T) {
+	raw, err := os.ReadFile("../manifest.yaml")
+	require.NoError(t, err)
+	manifest := string(raw)
+	for key := range newWindshiftPlugin().actions() {
+		assert.Contains(t, manifest, `key: "`+key+`"`, "Kandev only routes declared actions")
+	}
+	adminOnly := regexp.MustCompile(`key: "settings\.enable"\s+scope: "workspace"\s+access: "admin"`)
+	assert.Regexp(t, adminOnly, manifest, "only administrators turn Windshift on or off")
 }

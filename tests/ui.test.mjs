@@ -41,16 +41,35 @@ function fakeUI() {
   };
 }
 
-function fakeHost(routes) {
+function fakeHost(routes, { workspaceIds = ["ws-a"], enabledControl = false } = {}) {
   const calls = [];
   const toasts = [];
+  const published = [];
+  const workspaceListeners = [];
+  const ui = fakeUI();
+  if (enabledControl) {
+    // Stands in for the host's drafted switch: the real one only calls
+    // persist when the user clicks the native Save.
+    ui.IntegrationEnabledControl = function FakeEnabledControl(props) {
+      return React.createElement("input", { type: "checkbox", "data-enabled-control": props.id, checked: !!props.enabled, readOnly: true, "aria-label": `Enable ${props.name}` });
+    };
+  }
   const host = {
     pluginId: "kandev-plugin-windshift",
     React,
     jsx: React.createElement,
-    ui: fakeUI(),
+    ui,
+    setIntegrationEnabled: (id, workspaceId, enabled) => published.push([id, workspaceId, enabled]),
     toast: { success: (m) => toasts.push(["success", m]), error: (m) => toasts.push(["error", m]) },
-    context: { getActiveWorkspaceId: () => "ws-a", subscribeActiveWorkspace: () => () => {} },
+    context: {
+      getActiveWorkspaceId: () => "ws-a",
+      subscribeActiveWorkspace: () => () => {},
+      getWorkspaceIds: () => workspaceIds,
+      subscribeWorkspaces: (fn) => {
+        workspaceListeners.push(fn);
+        return () => {};
+      },
+    },
     navigate: () => {},
     api: {
       async invokeAction(key, input = {}) {
@@ -61,7 +80,8 @@ function fakeHost(routes) {
       },
     },
   };
-  return { host, calls, toasts };
+  const announceWorkspaces = (ids) => workspaceListeners.forEach((fn) => fn(ids));
+  return { host, calls, toasts, published, announceWorkspaces };
 }
 
 function textOf(node) {
@@ -121,6 +141,7 @@ test("helpers format minutes and build the save payload", () => {
 
 const savedSettings = {
   configured: true,
+  enabled: true,
   token_set: true,
   health: { ok: true, message: "Connected", checked_at: "2026-11-29T12:00:00Z" },
   settings: {
@@ -247,6 +268,7 @@ test("safeColor only lets #rrggbb through", () => {
 
 test("item list shows status and priority in Windshift colors", async () => {
   const { host } = fakeHost({
+    "settings.enabled": { enabled: true },
     "items.list": {
       items: [
         { id: 42, key: "WEB-12", title: "Fix login", status_name: "In Progress", status_color: "#3b82f6", priority_name: "High", priority_color: "#f97316", url: "https://w/42" },
@@ -394,4 +416,230 @@ test("a slow status read for a previous item does not overwrite the new item's s
   await settle();
   assert.ok(coloredBadge(root, "Review"), "the new item's status stays");
   assert.ok(!coloredBadge(root, "Done"), "the stale reply is ignored");
+});
+
+// ---------- Per-workspace enable toggle ----------
+
+function initialize(host) {
+  const registrations = {};
+  const registry = {
+    registerIntegrationSettings: (r) => (registrations.settings = r),
+    registerTaskPanel: (r) => (registrations.panel = r),
+    registerRoute: (path, Component) => (registrations.route = { path, Component }),
+    registerNavItem: (item) => (registrations.nav = item),
+  };
+  registered.definition.initialize(registry, host);
+  return registrations;
+}
+
+test("initialize publishes each workspace's enabled state to the host", async () => {
+  const enabled = { "ws-a": true, "ws-b": false, "ws-c": true };
+  const { host, calls, published, announceWorkspaces } = fakeHost(
+    { "settings.enabled": (input) => ({ enabled: enabled[input.workspaceId] }) },
+    { workspaceIds: ["ws-a", "ws-b"] },
+  );
+  initialize(host);
+  await settle();
+  assert.deepEqual(published, [["windshift", "ws-a", true], ["windshift", "ws-b", false]]);
+
+  announceWorkspaces(["ws-a", "ws-b", "ws-c"]);
+  await settle();
+  assert.deepEqual(published.at(-1), ["windshift", "ws-c", true], "a new workspace is published");
+  assert.equal(calls.filter((c) => c.key === "settings.enabled").length, 3, "known workspaces are not re-read");
+});
+
+test("a failing enabled read counts as disabled", async () => {
+  const { host, published } = fakeHost({}, { workspaceIds: ["ws-a"] });
+  const store = bundle.makeEnabledStore(host);
+  assert.equal(await store.refresh("ws-a"), false);
+  assert.deepEqual(published, [["windshift", "ws-a", false]]);
+});
+
+const disabledSettings = { ...savedSettings, enabled: false, health: { ok: false, message: "Windshift rejected the API token", checked_at: "" } };
+
+test("a disabled workspace's settings page shows only the toggle", async () => {
+  const { host, calls } = fakeHost({ "settings.get": disabledSettings }, { enabledControl: true });
+  const Settings = bundle.makeSettingsPage(host);
+  const root = (await render(React.createElement(Settings, { workspaceId: "ws-a" }))).root;
+
+  assert.ok(textOf(root).includes("Enable Windshift for this workspace"));
+  const control = root.find((n) => n.props["data-enabled-control"]);
+  assert.equal(control.props.checked, false);
+  assert.equal(root.findAll((n) => n.props.role === "alert").length, 0, "no health or error messages");
+  assert.ok(!textOf(root).includes("Connection"), "no connection section");
+  assert.equal(root.findAll((n) => n.props.id === "windshift-url").length, 0);
+  assert.ok(!calls.some((c) => c.key === "windshift.statuses" || c.key === "windshift.time_projects"), "no lookups");
+});
+
+test("saving the host toggle turns Windshift on and shows the settings", async () => {
+  const { host, calls, published } = fakeHost(
+    {
+      "settings.get": disabledSettings,
+      "settings.enable": (input) => ({ ...savedSettings, enabled: input.body.enabled }),
+      "windshift.statuses": { statuses: [] },
+      "windshift.time_projects": { time_projects: [] },
+    },
+    { enabledControl: true },
+  );
+  const Settings = bundle.makeSettingsPage(host);
+  const root = (await render(React.createElement(Settings, { workspaceId: "ws-b" }))).root;
+
+  const control = root.find((n) => n.type === FakeControlType(host));
+  assert.equal(control.props.id, "windshift-ws-b");
+  assert.equal(control.props.name, "Windshift");
+  await act(async () => control.props.persist(true));
+  await settle();
+
+  const enable = calls.find((c) => c.key === "settings.enable");
+  assert.deepEqual(enable, { key: "settings.enable", workspaceId: "ws-b", body: { enabled: true } });
+  assert.deepEqual(published.at(-1), ["windshift", "ws-b", true]);
+  assert.ok(root.find((n) => n.type === "input" && n.props.id === "windshift-url"), "connection fields appear without a reload");
+  assert.ok(calls.some((c) => c.key === "windshift.statuses"), "lookups load once enabled");
+});
+
+function FakeControlType(host) {
+  return host.ui.IntegrationEnabledControl;
+}
+
+test("a rejected host-toggle save leaves the page and state unchanged", async () => {
+  const { host, published } = fakeHost(
+    {
+      "settings.get": disabledSettings,
+      "settings.enable": () => {
+        throw Object.assign(new Error("forbidden"), { status: 403 });
+      },
+    },
+    { enabledControl: true },
+  );
+  const Settings = bundle.makeSettingsPage(host);
+  const root = (await render(React.createElement(Settings, { workspaceId: "ws-a" }))).root;
+  const control = root.find((n) => n.type === FakeControlType(host));
+  await act(async () => {
+    await assert.rejects(control.props.persist(true), /forbidden/, "the host save bar reports the failure");
+  });
+  await settle();
+  assert.equal(root.findAll((n) => n.props.id === "windshift-url").length, 0);
+  assert.ok(!published.some(([, , enabled]) => enabled === true));
+});
+
+test("without the host control the toggle saves at once and reverts on failure", async () => {
+  let allow = false;
+  const { host, calls, toasts } = fakeHost({
+    "settings.get": disabledSettings,
+    "settings.enable": (input) => {
+      if (!allow) throw Object.assign(new Error("Only administrators can change this"), { status: 403 });
+      return { ...savedSettings, enabled: input.body.enabled };
+    },
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+  });
+  const Settings = bundle.makeSettingsPage(host);
+  const root = (await render(React.createElement(Settings, { workspaceId: "ws-a" }))).root;
+  const toggle = () => root.find((n) => n.props.role === "switch" && n.props.id === "windshift-enabled");
+
+  await act(async () => toggle().props.onChange({ target: { checked: true } }));
+  await settle();
+  assert.equal(toggle().props.checked, false, "reverted");
+  assert.deepEqual(toasts.at(-1), ["error", "Only administrators can change this"]);
+
+  allow = true;
+  await act(async () => toggle().props.onChange({ target: { checked: true } }));
+  await settle();
+  assert.equal(toggle().props.checked, true);
+  assert.equal(calls.filter((c) => c.key === "settings.enable").length, 2);
+  assert.ok(root.find((n) => n.type === "input" && n.props.id === "windshift-url"));
+});
+
+test("the integration card shows an Enabled badge only, never a switch", async () => {
+  const { host } = fakeHost({ "settings.enabled": (input) => ({ enabled: input.workspaceId === "ws-a" }) }, { workspaceIds: [] });
+  const { settings } = initialize(host);
+  assert.ok(settings.action, "an action is registered for the card and header");
+
+  const on = (await render(React.createElement(settings.action, { workspaceId: "ws-a", surface: "index" }))).root;
+  assert.equal(textOf(on), "Enabled");
+  assert.equal(on.findAll((n) => n.props.role === "switch").length, 0);
+
+  const off = await render(React.createElement(settings.action, { workspaceId: "ws-b", surface: "detail" }));
+  assert.equal(off.toJSON(), null);
+  const none = await render(React.createElement(settings.action, { surface: "index" }));
+  assert.equal(none.toJSON(), null, "nothing outside a workspace");
+});
+
+test("the task panel is only offered where Windshift is enabled", async () => {
+  const state = { "ws-a": false };
+  const { host } = fakeHost({ "settings.enabled": (input) => ({ enabled: state[input.workspaceId] }) });
+  const { panel } = initialize(host);
+  await settle();
+  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), false);
+
+  state["ws-a"] = true;
+  const fresh = initialize(host); // e.g. after a plugin reload
+  await settle();
+  assert.equal(fresh.panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), true);
+});
+
+test("an open task panel renders nothing once Windshift is disabled", async () => {
+  const { host } = fakeHost({ "task.get": { enabled: false, link: null, workspace_id: "ws-a" } });
+  const Panel = bundle.makeTaskPanel(host);
+  const renderer = await render(React.createElement(Panel, { taskId: "task-1", panelId: "p" }));
+  assert.equal(renderer.toJSON(), null);
+});
+
+test("the browse page shows one neutral line when Windshift is disabled", async () => {
+  const { host, calls } = fakeHost({ "settings.enabled": { enabled: false } });
+  const Browse = bundle.makeBrowsePage(host);
+  const root = (await render(React.createElement(Browse))).root;
+  assert.equal(textOf(root), "Windshift isn't enabled for this workspace.");
+  assert.equal(root.findAll((n) => n.props.role === "alert").length, 0);
+  assert.ok(!calls.some((c) => c.key === "items.list"));
+});
+
+test("a failed enabled read is retried, so a backend that was still starting recovers", async () => {
+  let ready = false;
+  const { host, calls, published } = fakeHost({
+    "settings.enabled": () => {
+      if (!ready) throw Object.assign(new Error("plugin host is not ready"), { status: 503 });
+      return { enabled: true };
+    },
+    "items.list": { items: [], total: 0 },
+  });
+  const { panel, route } = initialize(host);
+  await settle();
+  assert.deepEqual(published, [["windshift", "ws-a", false]]);
+  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), false);
+  await settle();
+
+  ready = true;
+  panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }); // the host's next evaluation retries the read
+  await settle();
+  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), true, "the panel re-reads after a failure");
+  const root = (await render(React.createElement(route.Component))).root;
+  assert.ok(!textOf(root).includes("isn't enabled"));
+  assert.deepEqual(published.at(-1), ["windshift", "ws-a", true]);
+  assert.equal(calls.filter((c) => c.key === "settings.enabled").length, 3, "a successful read is not repeated");
+});
+
+test("a slow enabled read does not overwrite a toggle saved after it started", async () => {
+  let resolveRead;
+  const { host, published } = fakeHost(
+    {
+      "settings.enabled": () => new Promise((resolve) => (resolveRead = resolve)),
+      "settings.get": disabledSettings,
+      "settings.enable": (input) => ({ ...savedSettings, enabled: input.body.enabled }),
+      "windshift.statuses": { statuses: [] },
+      "windshift.time_projects": { time_projects: [] },
+    },
+    { enabledControl: true },
+  );
+  const { settings, panel } = initialize(host);
+  await settle();
+  const root = (await render(React.createElement(settings.Component, { workspaceId: "ws-a" }))).root;
+  const control = root.find((n) => n.type === FakeControlType(host));
+  await act(async () => control.props.persist(true));
+  await settle();
+
+  resolveRead({ enabled: false }); // answered before the toggle was saved
+  await settle();
+  assert.deepEqual(published.at(-1), ["windshift", "ws-a", true]);
+  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), true);
 });

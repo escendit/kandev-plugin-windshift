@@ -5,6 +5,18 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
 
 ## Features
 
+- **Per-workspace enable toggle**: **Enable Windshift for this workspace** under
+  **Settings > Integrations > Windshift**, off by default and saved with the
+  settings page's **Save**. While it is off:
+  - the settings page shows only the toggle, with no connection messages;
+  - the Windshift task panel is not offered and the **Windshift** page shows a
+    single "not enabled" line;
+  - completed tasks are neither closed nor booked, and item and task actions are
+    refused.
+
+  Turning it off keeps the saved connection and settings; turning it back on
+  restores them right away. Workspaces configured before the toggle existed stay
+  enabled. Disconnecting keeps the toggle as it is.
 - **Per-workspace connection**: instance URL, API token (stored as an encrypted
   plugin secret per workspace), and Windshift workspace. Each Kandev workspace
   is configured independently under **Settings > Integrations > Windshift**.
@@ -50,6 +62,14 @@ per event in task state and never repeated.
 - Changing the Windshift URL requires entering the token again; the stored token
   is only ever sent to the URL it was saved with.
 - Only items in the configured Windshift workspace can be linked or imported.
+- **Disabled workspaces** still list the Windshift card under Integrations
+  (Kandev draws that grid itself) and the **Windshift** navigation item; the card
+  only shows an **Enabled** badge where it is on. Turn on Kandev's **Hide disabled
+  integrations from left panel navigation** to drop Windshift from the sidebar in
+  disabled workspaces.
+- The task panel is offered based on the **active** workspace, because Kandev
+  does not tell plugins a panel's workspace before it opens.
+- Turning Windshift on or off requires a Kandev administrator.
 
 ## Development
 

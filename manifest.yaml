@@ -55,6 +55,13 @@ actions:
     scope: "workspace"
     access: "admin"
     max_body_bytes: 16384
+  - key: "settings.enabled"
+    scope: "workspace"
+    max_body_bytes: 16384
+  - key: "settings.enable"
+    scope: "workspace"
+    access: "admin"
+    max_body_bytes: 16384
   - key: "windshift.workspaces"
     scope: "workspace"
     access: "admin"

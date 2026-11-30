@@ -29,6 +29,7 @@ const (
 	stateScopeWorkspace = "workspace"
 	stateScopeTask      = "task"
 	settingsKey         = "settings"
+	enabledKey          = "enabled"
 	linkKey             = "windshift_link"
 	ledgerKey           = "windshift_ledger"
 	maxProcessedEvents  = 50
@@ -264,9 +265,53 @@ func (s Store) Token(ctx context.Context, workspaceID string) (string, error) {
 	return token, nil
 }
 
-// Disconnect removes a workspace's settings and token.
-func (s Store) Disconnect(ctx context.Context, workspaceID string) error {
+// ErrNotEnabled means Windshift is turned off for the workspace.
+var ErrNotEnabled = errors.New("Windshift is not enabled for this workspace")
+
+// enabledFlag is the stored per-workspace on/off value.
+type enabledFlag struct {
+	Enabled bool `json:"enabled"`
+}
+
+// Enabled reports whether Windshift is turned on for a workspace. A stored
+// flag wins. Without one, a workspace that already has a working connection
+// (settings and a token, saved before the toggle existed) counts as on so
+// upgrading does not silently stop it; every other workspace is off.
+func (s Store) Enabled(ctx context.Context, workspaceID string) (bool, error) {
 	if err := requireID("workspace", workspaceID); err != nil {
+		return false, err
+	}
+	var flag enabledFlag
+	found, err := s.get(ctx, stateScopeWorkspace, workspaceID, enabledKey, &flag)
+	if err != nil || found {
+		return flag.Enabled, err
+	}
+	_, configured, err := s.LoadSettings(ctx, workspaceID)
+	if err != nil || !configured {
+		return false, err
+	}
+	token, err := s.Token(ctx, workspaceID)
+	return token != "", err
+}
+
+// SetEnabled stores a workspace's on/off flag. Settings and the token are
+// left untouched, so turning Windshift back on restores them.
+func (s Store) SetEnabled(ctx context.Context, workspaceID string, enabled bool) error {
+	if err := requireID("workspace", workspaceID); err != nil {
+		return err
+	}
+	return s.put(ctx, stateScopeWorkspace, workspaceID, enabledKey, enabledFlag{Enabled: enabled})
+}
+
+// Disconnect removes a workspace's settings and token. The on/off flag is
+// kept: it is first stored explicitly, so a workspace that was on only by
+// the configured default stays on while it is reconnected.
+func (s Store) Disconnect(ctx context.Context, workspaceID string) error {
+	enabled, err := s.Enabled(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
+	if err := s.SetEnabled(ctx, workspaceID, enabled); err != nil {
 		return err
 	}
 	if err := s.Host.DeleteSecret(ctx, tokenSecretKey(workspaceID)); err != nil {

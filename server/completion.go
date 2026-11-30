@@ -100,6 +100,11 @@ func (s *CompletionService) HandleEvent(ctx context.Context, e *pluginsdk.Event)
 	if taskID == "" || workspaceID == "" {
 		return nil
 	}
+	// A workspace with Windshift turned off gets no automation. Nothing is
+	// recorded, so the event is simply dropped rather than retried.
+	if enabled, err := s.Store.Enabled(ctx, workspaceID); err != nil || !enabled {
+		return err
+	}
 	defer s.lockTask(taskID)()
 	tc, err := s.load(ctx, workspaceID, taskID)
 	if errors.Is(err, ErrNotLinked) || errors.Is(err, ErrNotConfigured) {

@@ -334,3 +334,25 @@ func TestCompletionIgnoresLinksFromAPreviousConnection(t *testing.T) {
 		})
 	}
 }
+
+func TestCompletionIsSkippedWhileWindshiftIsDisabled(t *testing.T) {
+	f := newCompletionFixture(t, nil)
+	ctx := context.Background()
+	store := Store{Host: f.host}
+	require.NoError(t, store.SetEnabled(ctx, "ws-a", false))
+
+	require.NoError(t, f.service.HandleEvent(ctx, completedEvent("evt-1")))
+	assert.Empty(t, *f.stub.callsRef, "a disabled workspace makes no Windshift calls")
+	ledger, err := store.Ledger(ctx, "task-1")
+	require.NoError(t, err)
+	assert.Empty(t, ledger.ProcessedEvents, "nothing is recorded")
+	assert.Empty(t, ledger.BookedSessions)
+
+	require.NoError(t, store.SetEnabled(ctx, "ws-a", true))
+	require.NoError(t, f.service.HandleEvent(ctx, completedEvent("evt-2")))
+	assert.Equal(t, []string{
+		"POST /rest/api/v2/items/42/comments",
+		"POST /rest/api/v2/items/42/transition",
+		"POST /rest/api/v2/time/worklogs",
+	}, f.stub.paths(), "turning it back on restores the automation")
+}
