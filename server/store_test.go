@@ -155,3 +155,75 @@ func TestLedgerUnmarkStepsWithPrefix(t *testing.T) {
 	assert.False(t, l.UnmarkStepsWithPrefix("missing"))
 	assert.Equal(t, []string{"b"}, l.CompletedSteps)
 }
+
+func TestEnabledIsOffForNewWorkspaces(t *testing.T) {
+	store := Store{Host: newFakeHost(t)}
+	enabled, err := store.Enabled(context.Background(), "ws-a")
+	require.NoError(t, err)
+	assert.False(t, enabled, "a workspace that never opted in is off")
+}
+
+func TestEnabledDefaultsOnForWorkspacesConfiguredBeforeTheToggle(t *testing.T) {
+	ctx := context.Background()
+	store := Store{Host: newFakeHost(t)}
+	require.NoError(t, store.SaveSettings(ctx, "ws-a", validSettings()))
+	require.NoError(t, store.SaveToken(ctx, "ws-a", "crw_a"))
+
+	enabled, err := store.Enabled(ctx, "ws-a")
+	require.NoError(t, err)
+	assert.True(t, enabled, "upgrading keeps a configured workspace working")
+
+	require.NoError(t, store.SaveSettings(ctx, "ws-b", validSettings()))
+	enabled, err = store.Enabled(ctx, "ws-b")
+	require.NoError(t, err)
+	assert.False(t, enabled, "settings without a token are not a working connection")
+}
+
+func TestSetEnabledIsPerWorkspaceAndKeepsTheConnection(t *testing.T) {
+	ctx := context.Background()
+	store := Store{Host: newFakeHost(t)}
+	require.NoError(t, store.SaveSettings(ctx, "ws-a", validSettings()))
+	require.NoError(t, store.SaveToken(ctx, "ws-a", "crw_a"))
+
+	require.NoError(t, store.SetEnabled(ctx, "ws-a", false))
+	a, _ := store.Enabled(ctx, "ws-a")
+	b, _ := store.Enabled(ctx, "ws-b")
+	assert.False(t, a, "a stored flag wins over the configured default")
+	assert.False(t, b)
+
+	require.NoError(t, store.SetEnabled(ctx, "ws-b", true))
+	a, _ = store.Enabled(ctx, "ws-a")
+	b, _ = store.Enabled(ctx, "ws-b")
+	assert.False(t, a, "enabling one workspace leaves the others alone")
+	assert.True(t, b)
+
+	require.NoError(t, store.SetEnabled(ctx, "ws-a", true))
+	settings, found, err := store.LoadSettings(ctx, "ws-a")
+	require.NoError(t, err)
+	assert.True(t, found, "turning off and on keeps the settings")
+	assert.Equal(t, validSettings(), settings)
+	token, _ := store.Token(ctx, "ws-a")
+	assert.Equal(t, "crw_a", token, "and the token")
+
+	assert.Error(t, store.SetEnabled(ctx, "", true))
+	_, err = store.Enabled(ctx, "")
+	assert.Error(t, err)
+}
+
+func TestDisconnectKeepsTheEnabledFlag(t *testing.T) {
+	ctx := context.Background()
+	store := Store{Host: newFakeHost(t)}
+	require.NoError(t, store.SaveSettings(ctx, "ws-a", validSettings()))
+	require.NoError(t, store.SaveToken(ctx, "ws-a", "crw_a"))
+
+	// Configured before the toggle existed: no stored flag yet.
+	require.NoError(t, store.Disconnect(ctx, "ws-a"))
+	enabled, err := store.Enabled(ctx, "ws-a")
+	require.NoError(t, err)
+	assert.True(t, enabled, "disconnecting clears the connection, not the opt-in")
+
+	require.NoError(t, store.SetEnabled(ctx, "ws-b", true))
+	require.NoError(t, store.Disconnect(ctx, "ws-b"))
+	enabled, _ = store.Enabled(ctx, "ws-b")
+	assert.True(t, enabled)
+}
