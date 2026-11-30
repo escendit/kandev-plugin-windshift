@@ -921,7 +921,7 @@ async function writeUserValue(host, scope, scopeId, key, value) {
 }
 
 // usePresets returns the user's "+ Task" presets (the defaults until they
-// edit them). save and reset write them for every workspace.
+// edit them). save writes them for every workspace.
 function usePresets(host) {
   const React = host.React;
   const [state, setState] = React.useState({ presets: DEFAULT_PRESETS, ready: false });
@@ -939,8 +939,7 @@ function usePresets(host) {
     setState({ presets: record.presets, ready: true });
     return writeUserValue(host, ...PRESETS_SCOPE, record);
   }, []);
-  const reset = React.useCallback(() => save(DEFAULT_PRESETS), [save]);
-  return { ...state, save, reset };
+  return { ...state, save };
 }
 
 // Simple 24x24 strokes for the preset icons.
