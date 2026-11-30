@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 	"github.com/stretchr/testify/assert"
@@ -20,7 +22,7 @@ type actionFixture struct {
 	token  *string
 }
 
-func newActionFixture(t *testing.T) *actionFixture {
+func newActionFixture(t *testing.T, overrides ...map[string]func(http.ResponseWriter)) *actionFixture {
 	host := newFakeHost(t)
 	routes := map[string]func(http.ResponseWriter){
 		"GET /rest/api/v2/workspaces": reply(200, `{"data":[{"id":7,"key":"WEB","name":"Web","active":true}]}`),
@@ -35,6 +37,11 @@ func newActionFixture(t *testing.T) *actionFixture {
 		"POST /rest/api/v2/time/worklogs":             reply(201, `{"data":{"id":77}}`),
 		"GET /rest/api/v2/workspaces/7/time-projects": reply(200, `{"data":[{"id":4,"name":"Acme","status":"Active"}]}`),
 		"GET /rest/api/v2/workspaces/7/statuses":      reply(200, `{"data":[{"id":1,"name":"Open","builtin_key":"open"},{"id":9,"name":"Done","builtin_key":"done"}]}`),
+	}
+	for _, o := range overrides {
+		for k, v := range o {
+			routes[k] = v
+		}
 	}
 	client, calls := fakeWindshift(t, routes)
 	var usedToken string
@@ -245,6 +252,67 @@ func TestItemsImportCreatesLinkedTask(t *testing.T) {
 	link, found, _ := Store{Host: f.host}.Link(context.Background(), taskID)
 	assert.True(t, found)
 	assert.Equal(t, 42, link.ItemID)
+}
+
+func TestItemsImportShortensLongTitles(t *testing.T) {
+	for name, title := range map[string]string{
+		"ascii":     "Fix the login flow when users sign in with an expired single sign-on session",
+		"non-ascii": "Überarbeite die Anmeldung für Benutzer mit abgelaufener Sitzung — 認証エラーを修正する",
+	} {
+		t.Run(name, func(t *testing.T) {
+			itemJSON := mustJSON(t, map[string]any{"data": map[string]any{
+				"id": 42, "key": "WEB-12", "title": title, "workspace_id": 7, "time_project_id": 4,
+				"description": "Users cannot log in.",
+			}})
+			f := newActionFixture(t, map[string]func(http.ResponseWriter){
+				"GET /rest/api/v2/items/42": reply(200, itemJSON),
+			})
+			f.configure(t, "ws-a")
+			status, out := f.invoke(t, "items.import", "ws-a", "", map[string]any{"item_id": 42})
+			require.Equal(t, 200, status, out)
+
+			require.Len(t, f.host.created, 1)
+			created := f.host.created[0]
+			assert.LessOrEqual(t, utf8.RuneCountInString(created.Title), maxTaskTitleRunes)
+			assert.True(t, utf8.ValidString(created.Title))
+			assert.True(t, strings.HasPrefix(created.Title, "WEB-12: "), created.Title)
+			assert.True(t, strings.HasSuffix(created.Title, "…"), created.Title)
+			shortened := strings.TrimSuffix(strings.TrimPrefix(created.Title, "WEB-12: "), "…")
+			assert.True(t, strings.HasPrefix(title, shortened), "cut from the start of the title")
+			assert.Contains(t, []byte{' ', ','}, title[len(shortened)], "cut at a word boundary")
+
+			// The full title is kept in the description, above the link, and in the stored link.
+			titleAt := strings.Index(created.Description, title)
+			require.GreaterOrEqual(t, titleAt, 0, created.Description)
+			assert.Less(t, titleAt, strings.Index(created.Description, "Windshift: ["))
+			assert.Contains(t, created.Description, "Users cannot log in.")
+			link, found, _ := Store{Host: f.host}.Link(context.Background(), out["task_id"].(string))
+			require.True(t, found)
+			assert.Equal(t, title, link.ItemTitle)
+		})
+	}
+}
+
+func TestTaskTitle(t *testing.T) {
+	title, shortened := taskTitle("WEB-12", "Fix login")
+	assert.Equal(t, "WEB-12: Fix login", title)
+	assert.False(t, shortened)
+
+	exact := strings.Repeat("é", maxTaskTitleRunes-len("WEB-12: "))
+	title, shortened = taskTitle("WEB-12", exact)
+	assert.Equal(t, "WEB-12: "+exact, title, "60 runes fit even though they are more than 60 bytes")
+	assert.False(t, shortened)
+
+	title, shortened = taskTitle("WEB-12", strings.Repeat("x", 100))
+	assert.Equal(t, "WEB-12: "+strings.Repeat("x", maxTaskTitleRunes-len("WEB-12: ")-1)+"…", title, "no space: hard cut")
+	assert.True(t, shortened)
+
+	title, shortened = taskTitle("WEB-12", "  ")
+	assert.Equal(t, "WEB-12", title, "an empty title leaves no dangling separator")
+	assert.False(t, shortened)
+
+	title, _ = taskTitle(strings.Repeat("K", 70), "title")
+	assert.Equal(t, maxTaskTitleRunes, utf8.RuneCountInString(title), "an over-long key is cut too")
 }
 
 func TestLinkRejectsItemsFromOtherWindshiftWorkspaces(t *testing.T) {
