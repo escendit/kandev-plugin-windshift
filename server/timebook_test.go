@@ -96,7 +96,22 @@ func TestPlanWorklogsKeepsEntriesInsideTheDay(t *testing.T) {
 	assert.Equal(t, []WorklogEntry{{Date: "2026-11-29", StartTime: "22:20", Minutes: 99}}, entries)
 }
 
-func TestPlanWorklogsSplitsMoreThanADayOfParallelWork(t *testing.T) {
+// assertInsideDays checks the invariants every plan keeps: each entry fits
+// in its day as an HH:MM span, and the entries add up to total.
+func assertInsideDays(t *testing.T, entries []WorklogEntry, total int) {
+	t.Helper()
+	sum := 0
+	for _, e := range entries {
+		start, err := time.Parse("15:04", e.StartTime)
+		require.NoError(t, err)
+		assert.Positive(t, e.Minutes)
+		assert.LessOrEqual(t, start.Hour()*60+start.Minute()+e.Minutes, maxEntryMinutes, "%+v ends after 23:59", e)
+		sum += e.Minutes
+	}
+	assert.Equal(t, total, sum)
+}
+
+func TestPlanWorklogsBooksEachSessionOnADayOverTwentyFourHours(t *testing.T) {
 	loc := time.UTC
 	var intervals []Interval
 	for i := 0; i < 3; i++ {
@@ -104,13 +119,66 @@ func TestPlanWorklogsSplitsMoreThanADayOfParallelWork(t *testing.T) {
 	}
 	entries := PlanWorklogs(intervals, loc, Rounding{})
 
-	total := 0
-	for _, e := range entries {
-		assert.Equal(t, "2026-11-29", e.Date)
-		assert.LessOrEqual(t, e.Minutes, maxEntryMinutes)
-		total += e.Minutes
-	}
-	assert.Equal(t, 36*60, total)
+	assert.Equal(t, []WorklogEntry{
+		{Date: "2026-11-29", StartTime: "00:00", Minutes: 720},
+		{Date: "2026-11-29", StartTime: "00:00", Minutes: 720},
+		{Date: "2026-11-29", StartTime: "00:00", Minutes: 720},
+	}, entries)
+}
+
+func TestPlanWorklogsKeepsSessionStartTimesOnLongDays(t *testing.T) {
+	loc := time.UTC
+	entries := PlanWorklogs([]Interval{
+		{Start: at(t, loc, "2026-11-29 14:00"), End: at(t, loc, "2026-11-29 23:00")},
+		{Start: at(t, loc, "2026-11-29 02:00"), End: at(t, loc, "2026-11-29 12:00")},
+		{Start: at(t, loc, "2026-11-29 06:30"), End: at(t, loc, "2026-11-29 16:30")},
+	}, loc, Rounding{})
+
+	assert.Equal(t, []WorklogEntry{
+		{Date: "2026-11-29", StartTime: "02:00", Minutes: 600},
+		{Date: "2026-11-29", StartTime: "06:30", Minutes: 600},
+		{Date: "2026-11-29", StartTime: "14:00", Minutes: 540},
+	}, entries)
+}
+
+func TestPlanWorklogsPutsRoundingOnTheLastSessionOfALongDay(t *testing.T) {
+	loc := time.UTC
+	entries := PlanWorklogs([]Interval{
+		{Start: at(t, loc, "2026-11-29 00:00"), End: at(t, loc, "2026-11-29 13:00")},
+		{Start: at(t, loc, "2026-11-29 10:00"), End: at(t, loc, "2026-11-29 21:10")},
+	}, loc, Rounding{Enabled: true, IncrementMinutes: 30, Mode: RoundUp})
+
+	// 780 + 670 = 1450 minutes, rounded up to 1470: the 20 extra go on the last session.
+	assert.Equal(t, []WorklogEntry{
+		{Date: "2026-11-29", StartTime: "00:00", Minutes: 780},
+		{Date: "2026-11-29", StartTime: "10:00", Minutes: 690},
+	}, entries)
+}
+
+func TestPlanWorklogsMixesNormalAndLongDays(t *testing.T) {
+	loc := time.UTC
+	entries := PlanWorklogs([]Interval{
+		{Start: at(t, loc, "2026-11-28 20:00"), End: at(t, loc, "2026-11-29 14:00")},
+		{Start: at(t, loc, "2026-11-28 22:00"), End: at(t, loc, "2026-11-29 15:00")},
+	}, loc, Rounding{})
+
+	// Day one has 4h + 2h, which fits in one entry moved earlier to end by
+	// 23:59; day two has 14h + 15h.
+	assert.Equal(t, []WorklogEntry{
+		{Date: "2026-11-28", StartTime: "17:59", Minutes: 360},
+		{Date: "2026-11-29", StartTime: "00:00", Minutes: 840},
+		{Date: "2026-11-29", StartTime: "00:00", Minutes: 900},
+	}, entries)
+}
+
+func TestPlanWorklogsKeepsWholeDaySessionsInsideTheDay(t *testing.T) {
+	loc := time.UTC
+	whole := Interval{Start: at(t, loc, "2026-11-29 00:00"), End: at(t, loc, "2026-11-30 00:00")}
+
+	assertInsideDays(t, PlanWorklogs([]Interval{whole}, loc, Rounding{}), 24*60)
+	assertInsideDays(t, PlanWorklogs([]Interval{whole, whole}, loc, Rounding{}), 48*60)
+	late := Interval{Start: at(t, loc, "2026-11-29 23:00"), End: at(t, loc, "2026-11-29 23:59")}
+	assertInsideDays(t, PlanWorklogs([]Interval{whole, late}, loc, Rounding{Enabled: true, IncrementMinutes: 60, Mode: RoundUp}), 25*60)
 }
 
 func TestPlanWorklogsIgnoresEmptyAndInvertedIntervals(t *testing.T) {
