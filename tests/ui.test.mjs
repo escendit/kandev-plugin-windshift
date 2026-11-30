@@ -209,7 +209,7 @@ test("settings page loads per workspace and saves without resending the token", 
 
   const autoBook = root.find((n) => n.props.role === "switch" && n.props.id === "windshift-auto-book");
   await act(async () => autoBook.props.onChange({ target: { checked: true } }));
-  await act(async () => button(root, "Save").props.onClick());
+  await act(async () => root.find((n) => n.type === "button" && textOf(n) === "Save").props.onClick());
   await settle();
 
   const save = calls.find((c) => c.key === "settings.save");
@@ -1102,4 +1102,78 @@ test("the menu offers the user's own presets", async () => {
   assert.deepEqual(menu.findAll((n) => n.type === "button").map(textOf), ["Review"]);
   await pickPreset(root, "review");
   assert.match(dialogOf(host, root).props.initialValues.description, /^Review WEB-12\n\n/);
+});
+
+// ---------- Settings: Task presets ----------
+
+async function renderPresetSettings(storage) {
+  const env = fakeHost({
+    "settings.get": savedSettings,
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+  }, { storage });
+  const renderer = await render(React.createElement(bundle.makeSettingsPage(env.host), { workspaceId: "ws-a" }));
+  return { ...env, root: renderer.root };
+}
+
+const field = (root, label) => byLabel(root, label);
+const savedPresets = (storage) => storage.sets.filter((s) => s[2] === "task.presets").map((s) => s[3]);
+
+test("the settings page edits, reorders, adds and saves the user's presets", async () => {
+  const storage = memoryStorage();
+  const { root, toasts } = await renderPresetSettings(storage);
+  assert.ok(textOf(root).includes("Task presets"));
+  assert.equal(field(root, "Preset 1 name").props.value, "Implement");
+  assert.equal(field(root, "Preset 4 name").props.value, "Plan");
+
+  await act(async () => field(root, "Preset 1 name").props.onChange({ target: { value: "Build" } }));
+  await act(async () => field(root, "Preset 1 icon").props.onChange({ target: { value: "tool" } }));
+  await act(async () => byLabel(root, "Move Plan up").props.onClick());
+  await act(async () => byLabel(root, "Remove Investigate").props.onClick());
+  await act(async () => button(root, "Add preset").props.onClick());
+  await act(async () => field(root, "Preset 4 name").props.onChange({ target: { value: "Review" } }));
+  await act(async () => field(root, "Preset 4 prompt").props.onChange({ target: { value: "Review {{key}}" } }));
+  assert.equal(savedPresets(storage).length, 0, "nothing is saved before Save presets");
+
+  await act(async () => button(root, "Save presets").props.onClick());
+  await settle();
+  const [scope, scopeId] = storage.sets.at(-1);
+  assert.deepEqual([scope, scopeId], ["instance", "user"], "per user, for every workspace");
+  const record = savedPresets(storage).at(-1);
+  assert.equal(record.v, 1);
+  assert.deepEqual(record.presets.map((p) => p.label), ["Build", "Plan", "Fix bug", "Review"]);
+  assert.equal(record.presets[0].icon, "tool");
+  assert.equal(record.presets[3].prompt_template, "Review {{key}}");
+  assert.deepEqual(toasts.at(-1), ["success", "Task presets saved"]);
+});
+
+test("presets need a name and a prompt, and reset restores the defaults on save", async () => {
+  const storage = memoryStorage({
+    "instance/user/task.presets": { v: 1, presets: [{ id: "review", label: "Review", hint: "", icon: "eye", prompt_template: "Review {{key}}" }] },
+  });
+  const { root } = await renderPresetSettings(storage);
+  assert.equal(field(root, "Preset 1 name").props.value, "Review", "the stored presets load");
+
+  await act(async () => field(root, "Preset 1 prompt").props.onChange({ target: { value: "  " } }));
+  await act(async () => button(root, "Save presets").props.onClick());
+  await settle();
+  assert.equal(savedPresets(storage).length, 0);
+  assert.ok(textOf(root).includes("Each preset needs a name and a prompt."));
+
+  await act(async () => button(root, "Reset to defaults").props.onClick());
+  assert.equal(field(root, "Preset 1 name").props.value, "Implement");
+  await act(async () => button(root, "Save presets").props.onClick());
+  await settle();
+  assert.deepEqual(savedPresets(storage).at(-1), { v: 1, presets: bundle.DEFAULT_PRESETS });
+  assert.equal(byLabel(root, "Move Implement up").props.disabled, true, "the first preset cannot move up");
+  assert.equal(byLabel(root, "Move Plan down").props.disabled, true, "the last preset cannot move down");
+});
+
+test("a preset save that only reaches this browser says so", async () => {
+  const storage = { get: async () => undefined, set: async () => { throw new Error("offline"); } };
+  const { root, toasts } = await renderPresetSettings(storage);
+  await act(async () => button(root, "Save presets").props.onClick());
+  await settle();
+  assert.equal(toasts.at(-1)[0], "error");
+  assert.match(toasts.at(-1)[1], /this browser session/);
 });

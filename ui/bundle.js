@@ -757,6 +757,83 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
     );
   }
 
+  // PresetsSection edits the user's "+ Task" presets. They are the user's
+  // own (host.storage), so this saves separately from the admin-only
+  // connection settings above.
+  function PresetsSection() {
+    const stored = usePresets(host);
+    const [draft, setDraft] = host.React.useState(stored.presets);
+    const [error, setError] = host.React.useState("");
+    const [saving, setSaving] = host.React.useState(false);
+    host.React.useEffect(() => setDraft(stored.presets), [stored.presets]);
+
+    const update = (index, key, value) => setDraft((list) => list.map((p, i) => (i === index ? { ...p, [key]: value } : p)));
+    const move = (index, delta) =>
+      setDraft((list) => {
+        const next = list.slice();
+        const [preset] = next.splice(index, 1);
+        next.splice(index + delta, 0, preset);
+        return next;
+      });
+    const remove = (index) => setDraft((list) => list.filter((_, i) => i !== index));
+    const add = () => setDraft((list) => list.concat({ id: newPresetId(), label: "", hint: "", icon: "sparkle", prompt_template: "" }));
+
+    async function save() {
+      if (draft.length === 0 || draft.some((p) => !String(p.label).trim() || !String(p.prompt_template).trim())) {
+        setError("Each preset needs a name and a prompt.");
+        return;
+      }
+      setError("");
+      setSaving(true);
+      try {
+        const persisted = await stored.save(draft);
+        if (persisted) host.toast?.success?.("Task presets saved");
+        else host.toast?.error?.("Kandev did not store your presets; they are kept for this browser session only.");
+      } finally {
+        setSaving(false);
+      }
+    }
+
+    const iconOptions = PRESET_ICONS.map((name) => ({ value: name, label: name[0].toUpperCase() + name.slice(1) }));
+    return h(
+      "div",
+      { className: "grid gap-4" },
+      h("p", { className: "text-muted-foreground text-xs" },
+        "Placeholders: {{key}}, {{title}}, {{url}} and {{description}}. The Windshift link is always added below the prompt."),
+      draft.map((preset, index) => {
+        const n = index + 1;
+        const name = preset.label || `preset ${n}`;
+        return h(
+          "div",
+          { key: preset.id, className: "grid gap-2 rounded-md border p-3" },
+          h(
+            "div",
+            { className: "grid gap-2 md:grid-cols-[1fr_1fr_10rem]" },
+            h(ui.Input, { "aria-label": `Preset ${n} name`, placeholder: "Name", value: preset.label, onChange: (e) => update(index, "label", e.target.value) }),
+            h(ui.Input, { "aria-label": `Preset ${n} hint`, placeholder: "Hint", value: preset.hint, onChange: (e) => update(index, "hint", e.target.value) }),
+            h(Select, { label: `Preset ${n} icon`, value: preset.icon, options: iconOptions, onChange: (v) => update(index, "icon", v) }),
+          ),
+          h(ui.Textarea, { "aria-label": `Preset ${n} prompt`, rows: 4, value: preset.prompt_template, onChange: (e) => update(index, "prompt_template", e.target.value) }),
+          h(
+            "div",
+            { className: "flex flex-wrap gap-2" },
+            h(ui.Button, { size: "sm", variant: "ghost", disabled: index === 0, "aria-label": `Move ${name} up`, onClick: () => move(index, -1) }, "↑"),
+            h(ui.Button, { size: "sm", variant: "ghost", disabled: index === draft.length - 1, "aria-label": `Move ${name} down`, onClick: () => move(index, 1) }, "↓"),
+            h(ui.Button, { size: "sm", variant: "ghost", "aria-label": `Remove ${name}`, onClick: () => remove(index) }, "Remove"),
+          ),
+        );
+      }),
+      error ? h(ErrorBox, { message: error }) : null,
+      h(
+        "div",
+        { className: "flex flex-wrap gap-2" },
+        h(ui.Button, { variant: "outline", size: "sm", onClick: add }, "Add preset"),
+        h(ui.Button, { size: "sm", onClick: save, disabled: saving || !stored.ready }, saving ? "Saving…" : "Save presets"),
+        h(ui.Button, { variant: "ghost", size: "sm", onClick: () => setDraft(DEFAULT_PRESETS) }, "Reset to defaults"),
+      ),
+    );
+  }
+
   return function WindshiftSettings({ workspaceId }) {
     const base = useWorkspaceSettings(workspaceId);
     const state = { ...base, workspaceId };
@@ -778,6 +855,7 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
       section("Automation", "What happens when a linked Kandev task completes.", h(AutomationSection, { state })),
       section("Time booking", "How agent time is measured and rounded.", h(TimeSection, { state })),
       h(Footer, { state, token, setToken }),
+      section("Task presets", "Your own presets for the + Task menu, used in every workspace.", h(PresetsSection)),
     );
   };
 }
