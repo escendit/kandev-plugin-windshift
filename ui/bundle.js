@@ -3,13 +3,16 @@
 // `host.jsx`) and curated components (`host.ui`); never bundle another React.
 //
 // Contributions:
-//   - Integrations > Windshift: per-workspace connection and automation settings.
+//   - Integrations > Windshift: per-workspace on/off toggle, connection and
+//     automation settings; the card and header show an "Enabled" badge.
 //   - Task panel "Windshift": link the task to an item, close it, book time.
 //   - Page /windshift: browse the workspace's Windshift items and import them.
 // Every backend call goes through host.api.invokeAction, which Kandev
 // authenticates and scopes to the workspace or task.
 
 const PLUGIN_ID = "kandev-plugin-windshift";
+const INTEGRATION_ID = "windshift";
+const ENABLE_LABEL = "Enable Windshift for this workspace";
 const INCREMENTS = [5, 10, 15, 30, 60];
 const SELECT_CLASS =
   "border-input bg-transparent h-9 w-full rounded-md border px-3 text-sm disabled:opacity-50";
@@ -74,6 +77,65 @@ function browserTimezone() {
 
 function errorMessage(err) {
   return (err && err.message) || "Something went wrong.";
+}
+
+// ---------- Per-workspace enabled state ----------
+
+// makeEnabledStore caches whether Windshift is turned on for each workspace.
+// The backend holds the durable flag; every value that reaches the cache is
+// also published to the host (sidebar "Enabled" badge and "hide disabled
+// integrations"), which keeps it in memory only. A failed read counts as off.
+export function makeEnabledStore(host) {
+  const values = new Map();
+  const pending = new Map();
+  const listeners = new Set();
+
+  function get(workspaceId) {
+    return values.get(workspaceId);
+  }
+
+  function set(workspaceId, enabled) {
+    if (!workspaceId) return;
+    const value = enabled === true;
+    if (values.get(workspaceId) === value) return;
+    values.set(workspaceId, value);
+    host.setIntegrationEnabled?.(INTEGRATION_ID, workspaceId, value);
+    listeners.forEach((fn) => fn());
+  }
+
+  function refresh(workspaceId) {
+    if (!workspaceId) return Promise.resolve(false);
+    if (pending.has(workspaceId)) return pending.get(workspaceId);
+    const read = host.api
+      .invokeAction("settings.enabled", { workspaceId })
+      .then((result) => !!result && result.enabled === true, () => false)
+      .then((value) => {
+        pending.delete(workspaceId);
+        set(workspaceId, value);
+        return value;
+      });
+    pending.set(workspaceId, read);
+    return read;
+  }
+
+  // ensure reads a workspace's flag once; later changes arrive through set.
+  function ensure(workspaceId) {
+    if (workspaceId && !values.has(workspaceId)) refresh(workspaceId);
+  }
+
+  function subscribe(fn) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  }
+
+  // useEnabled returns true/false, or undefined while the first read runs.
+  function useEnabled(workspaceId) {
+    const value = host.React.useSyncExternalStore(subscribe, () => values.get(workspaceId));
+    host.React.useEffect(() => ensure(workspaceId), [workspaceId]);
+    return value;
+  }
+
+  return { get, set, refresh, ensure, subscribe, useEnabled };
 }
 
 // ---------- Small UI building blocks ----------
@@ -170,7 +232,7 @@ function useAction(host) {
 
 // ---------- Settings page ----------
 
-export function makeSettingsPage(host) {
+export function makeSettingsPage(host, store = makeEnabledStore(host)) {
   const kit = makeKit(host);
   const { h, ui, Field, Select, Toggle, ErrorBox } = kit;
 
@@ -195,11 +257,13 @@ export function makeSettingsPage(host) {
     const apply = host.React.useCallback(
       (result) => {
         setLoaded(result);
+        store.set(workspaceId, result.enabled === true);
         const base = defaultDraft(browserTimezone());
         setDraft(result.configured ? { ...base, ...result.settings } : base);
-        if (result.configured) loadLookups();
+        // A disabled workspace makes no Windshift lookups.
+        if (result.configured && result.enabled) loadLookups();
       },
-      [loadLookups],
+      [workspaceId, loadLookups],
     );
 
     const reload = host.React.useCallback(async () => {
@@ -212,6 +276,66 @@ export function makeSettingsPage(host) {
     }, [reload]);
 
     return { action, loaded, draft, setDraft, lookups, setLookups, apply, reload };
+  }
+
+  // ImmediateSwitch is the fallback for hosts without the drafted
+  // IntegrationEnabledControl: it saves on change and reverts on failure.
+  function ImmediateSwitch({ enabled, persist }) {
+    const [value, setValue] = host.React.useState(enabled);
+    const [busy, setBusy] = host.React.useState(false);
+    host.React.useEffect(() => setValue(enabled), [enabled]);
+    async function change(next) {
+      setValue(next);
+      setBusy(true);
+      try {
+        await persist(next);
+      } catch (err) {
+        setValue(!next);
+        host.toast?.error?.(errorMessage(err));
+      } finally {
+        setBusy(false);
+      }
+    }
+    return h(ui.Switch, { id: "windshift-enabled", "aria-label": ENABLE_LABEL, checked: value, disabled: busy, onCheckedChange: change });
+  }
+
+  // EnableCard holds the per-workspace on/off toggle. With the host's
+  // drafted control, flipping it only marks the page dirty; persist runs on
+  // the native Save, and a rejection (e.g. a non-admin) is reported there.
+  function EnableCard({ state }) {
+    const { workspaceId, loaded, apply } = state;
+    const persist = host.React.useCallback(
+      async (enabled) => {
+        const result = await host.api.invokeAction("settings.enable", { workspaceId, body: { enabled } });
+        apply(result);
+      },
+      [workspaceId, apply],
+    );
+    const enabled = loaded.enabled === true;
+    const Control = ui.IntegrationEnabledControl;
+    const control = Control
+      ? h(Control, { id: `windshift-${workspaceId}`, name: "Windshift", enabled, persist })
+      : h(ImmediateSwitch, { enabled, persist });
+    return h(
+      ui.Card,
+      null,
+      h(ui.CardHeader, null, h(ui.CardTitle, null, "Windshift"), h(ui.CardDescription, null, "Turn Windshift on or off for this Kandev workspace.")),
+      h(
+        ui.CardContent,
+        null,
+        h(
+          "div",
+          { className: "flex items-start justify-between gap-4" },
+          h(
+            "div",
+            { className: "grid gap-0.5" },
+            h(ui.Label, null, ENABLE_LABEL),
+            h("p", { className: "text-muted-foreground text-xs" }, "Off hides Windshift in this workspace. Saved settings are kept."),
+          ),
+          control,
+        ),
+      ),
+    );
   }
 
   function ConnectionSection({ state, token, setToken }) {
@@ -338,9 +462,12 @@ export function makeSettingsPage(host) {
     if (!base.loaded) return h("p", { className: "text-muted-foreground text-sm" }, "Loading…");
     const section = (title, description, body) =>
       h(ui.Card, null, h(ui.CardHeader, null, h(ui.CardTitle, null, title), h(ui.CardDescription, null, description)), h(ui.CardContent, null, body));
+    // Disabled: only the toggle, with no health or error messages.
+    if (!base.loaded.enabled) return h("div", { className: "grid gap-4" }, h(EnableCard, { state }));
     return h(
       "div",
       { className: "grid gap-4" },
+      h(EnableCard, { state }),
       h(HealthBanner, { loaded: base.loaded }),
       base.action.error ? h(ErrorBox, { message: base.action.error }) : null,
       section("Connection", "These settings apply to this Kandev workspace only.", h(ConnectionSection, { state, token, setToken })),
@@ -527,6 +654,8 @@ export function makeTaskPanel(host) {
 
     if (!state && action.error) return h("div", { className: "p-3" }, h(ErrorBox, { message: action.error, onRetry: load }));
     if (!state) return h("p", { className: "p-3 text-sm" }, "Loading…");
+    // Windshift was turned off for the task's workspace: show nothing.
+    if (state.enabled === false) return null;
     if (state.link) return h("div", { className: "p-3" }, h(LinkedView, { taskId, link: state.link, item: state.item, onClosed: refreshStatus, onUnlinked: () => { statusSeq.current++; setState((prev) => ({ ...prev, link: null, item: null })); } }));
     return h(
       "div",
@@ -540,18 +669,23 @@ export function makeTaskPanel(host) {
 
 // ---------- Browse page ----------
 
-export function makeBrowsePage(host) {
+export function makeBrowsePage(host, store = makeEnabledStore(host)) {
   const { h, ErrorBox } = makeKit(host);
   const ItemList = makeItemList(host);
   return function WindshiftBrowse() {
     const action = useAction(host);
     const [workspaceId, setWorkspaceId] = host.React.useState(() => host.context.getActiveWorkspaceId());
     host.React.useEffect(() => host.context.subscribeActiveWorkspace(() => setWorkspaceId(host.context.getActiveWorkspaceId())), []);
+    const enabled = store.useEnabled(workspaceId);
     async function importItem(item) {
       const result = await action.run("items.import", { workspaceId, body: { item_id: item.id } });
       if (result) host.toast?.success?.(`Imported ${item.key} as a Kandev task`);
     }
     if (!workspaceId) return h("p", { className: "p-6" }, "Choose a workspace first.");
+    // The nav item cannot be hidden per workspace, so a disabled workspace
+    // gets one neutral line instead of an item list that would fail.
+    if (enabled === undefined) return h("p", { className: "text-muted-foreground p-6 text-sm" }, "Loading…");
+    if (!enabled) return h("p", { className: "text-muted-foreground p-6 text-sm" }, "Windshift isn't enabled for this workspace.");
     return h(
       "div",
       { className: "mx-auto grid w-full max-w-3xl gap-4 p-6" },
@@ -561,16 +695,38 @@ export function makeBrowsePage(host) {
   };
 }
 
+// ---------- Integration card / header status ----------
+
+// makeEnabledBadge is the integration's card and header action: a read-only
+// "Enabled" badge. The UI cannot tell administrators apart, so the switch
+// only lives on the settings page, where the backend enforces admin access.
+export function makeEnabledBadge(host, store) {
+  const h = host.jsx;
+  return function WindshiftEnabledBadge({ workspaceId }) {
+    const enabled = store.useEnabled(workspaceId);
+    if (!workspaceId || enabled !== true) return null;
+    return h(host.ui.Badge, { variant: "secondary" }, "Enabled");
+  };
+}
+
 // ---------- Registration ----------
 
 window.registerKandevPlugin(PLUGIN_ID, {
   initialize(registry, host) {
+    const store = makeEnabledStore(host);
+    // The host keeps enabled state in memory only: publish every workspace's
+    // flag now, and read new workspaces as they appear.
+    const publish = (workspaceIds) => (workspaceIds || []).forEach((id) => store.ensure(id));
+    publish(host.context.getWorkspaceIds?.());
+    host.context.subscribeWorkspaces?.(publish);
+
     registry.registerIntegrationSettings({
-      id: "windshift",
+      id: INTEGRATION_ID,
       label: "Windshift",
       description: "Browse, link, close and book time on Windshift items.",
       icon: "list-checks",
-      Component: makeSettingsPage(host),
+      Component: makeSettingsPage(host, store),
+      action: makeEnabledBadge(host, store),
     });
     registry.registerTaskPanel({
       id: "windshift",
@@ -578,8 +734,14 @@ window.registerKandevPlugin(PLUGIN_ID, {
       icon: "list-checks",
       mobileEnabled: true,
       Component: makeTaskPanel(host),
+      // The panel context has no workspace, so the active one stands in.
+      visible: () => {
+        const workspaceId = host.context.getActiveWorkspaceId();
+        store.ensure(workspaceId);
+        return store.get(workspaceId) === true;
+      },
     });
     registry.registerNavItem({ id: "windshift", label: "Windshift", path: "/windshift", icon: "list-checks", section: "integrations" });
-    registry.registerRoute("/windshift", makeBrowsePage(host), { topbar: { title: "Windshift" } });
+    registry.registerRoute("/windshift", makeBrowsePage(host, store), { topbar: { title: "Windshift" } });
   },
 });
