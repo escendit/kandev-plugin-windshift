@@ -41,7 +41,7 @@ function fakeUI() {
   };
 }
 
-function fakeHost(routes, { workspaceIds = ["ws-a"], enabledControl = false } = {}) {
+function fakeHost(routes, { workspaceIds = ["ws-a"], enabledControl = false, storage = null } = {}) {
   const calls = [];
   const toasts = [];
   const published = [];
@@ -71,6 +71,7 @@ function fakeHost(routes, { workspaceIds = ["ws-a"], enabledControl = false } = 
       },
     },
     navigate: () => {},
+    ...(storage ? { storage } : {}),
     api: {
       async invokeAction(key, input = {}) {
         calls.push({ key, ...input });
@@ -104,12 +105,15 @@ async function render(element) {
   return renderer;
 }
 
-test("registers settings, task panel, and the browse page", () => {
+test("registers settings, task panel, and the browse page", async () => {
   const registrations = {};
   const registry = {
     registerIntegrationSettings: (r) => (registrations.settings = r),
     registerTaskPanel: (r) => (registrations.panel = r),
-    registerRoute: (path) => (registrations.route = path),
+    registerRoute: (path, component, options) => {
+      registrations.route = path;
+      registrations.routeOptions = options;
+    },
     registerNavItem: (item) => (registrations.nav = item),
   };
   assert.equal(registered.id, "kandev-plugin-windshift");
@@ -118,6 +122,17 @@ test("registers settings, task panel, and the browse page", () => {
   assert.equal(registrations.panel.id, "windshift");
   assert.equal(registrations.route, "/windshift");
   assert.equal(registrations.nav.section, "integrations");
+
+  const topbar = registrations.routeOptions.topbar;
+  assert.equal(topbar.title, "Windshift");
+  assert.equal(topbar.subtitle, "Tickets across your Windshift workspaces");
+  assert.equal(typeof topbar.icon, "function", "a plugin-owned icon, since list-checks is not a host icon");
+  assert.equal(registrations.nav.icon, topbar.icon);
+  assert.equal(registrations.panel.icon, topbar.icon);
+  const icon = (await render(React.createElement(topbar.icon, { className: "h-4 w-4" }))).root;
+  const svg = icon.find((n) => n.type === "svg");
+  assert.equal(svg.props.className, "h-4 w-4");
+  assert.equal(svg.props.stroke, "currentColor");
 });
 
 test("helpers format minutes and build the save payload", () => {
@@ -642,4 +657,213 @@ test("a slow enabled read does not overwrite a toggle saved after it started", a
   await settle();
   assert.deepEqual(published.at(-1), ["windshift", "ws-a", true]);
   assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), true);
+});
+
+// ---------- Browsing: layout, rows, filters, sort, persistence ----------
+
+const DEFAULT_VIEW = { scope: "configured", assignee: "me", types: [], statuses: [], priorities: [], sort: "updated", order: "desc", search: "" };
+
+const FACETS = {
+  workspaces: [{ id: 7, key: "WEB", name: "Web" }, { id: 8, key: "OPS", name: "Ops" }],
+  configured_workspace_id: 7,
+  types: [{ name: "Bug", icon: "Bug", color: "#ef4444" }, { name: "Story", icon: "BookOpen", color: "" }],
+  statuses: [{ name: "Open", color: "#3b82f6" }, { name: "Done", color: "#22c55e" }],
+  priorities: [{ name: "High", icon: "ChevronUp", color: "#f97316" }],
+  users: [{ id: 5, name: "Ada Lovelace", avatar_url: "" }],
+  users_available: true,
+  me: { id: 5, name: "Ada Lovelace" },
+};
+
+const RICH_ITEM = {
+  id: 42, key: "WEB-12", title: "Fix login", url: "https://w/42", status_name: "Open", status_color: "#3b82f6",
+  priority_name: "High", priority_color: "#f97316", priority_icon: "ChevronUp", type_name: "Bug", type_icon: "Bug", type_color: "#ef4444",
+  assignee: { id: 5, name: "Ada Lovelace", avatar_url: "https://w/a/5.png" }, labels: [{ id: 1, name: "frontend", color: "#3b82f6" }, { id: 2, name: "plain", color: "" }],
+  created_at: "2026-11-01T10:00:00Z", updated_at: "2026-11-30T09:00:00Z", workspace_key: "WEB", workspace_name: "Web", importable: true,
+};
+
+function browseHost(extra = {}, options = {}) {
+  // Node may provide a real sessionStorage, the bundle's fallback store;
+  // start every browsing test from an empty one.
+  globalThis.sessionStorage?.clear?.();
+  return fakeHost({
+    "settings.enabled": { enabled: true },
+    "items.facets": FACETS,
+    "items.list": { items: [RICH_ITEM], page: 1, total_pages: 1 },
+    "items.import": { task_id: "t" },
+    ...extra,
+  }, options);
+}
+
+const listCalls = (calls) => calls.filter((c) => c.key === "items.list");
+const byLabel = (root, label) => root.find((n) => n.props && n.props["aria-label"] === label && typeof n.type === "string");
+
+async function wait(ms) {
+  await act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+  await settle();
+}
+
+test("the browse page fills the content pane", async () => {
+  const { host } = browseHost();
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const classes = root.findAll((n) => typeof n.props?.className === "string").map((n) => n.props.className);
+  assert.ok(!classes.some((c) => c.includes("max-w-")), "no max-width container");
+  assert.ok(classes.some((c) => c.split(" ").includes("w-full")));
+});
+
+test("an item row shows key, type, priority, title, status, assignee, updated time and labels", async () => {
+  const { host } = browseHost();
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const row = root.find((n) => n.type === "li");
+  const text = textOf(row);
+  for (const part of ["WEB-12", "Bug", "High", "Fix login", "Open", "Ada Lovelace", "updated", "frontend", "plain"]) {
+    assert.ok(text.includes(part), `row shows ${part}: ${text}`);
+  }
+  const updated = row.find((n) => n.type === "time");
+  assert.equal(updated.props.dateTime, "2026-11-30T09:00:00Z");
+  assert.ok(updated.props.title.length > 0, "the exact time is on hover");
+  const avatar = row.find((n) => n.type === "img");
+  assert.equal(avatar.props.src, "https://w/a/5.png");
+  assert.equal(avatar.props.referrerPolicy, "no-referrer");
+  const chip = row.find((n) => n.props["data-label"] === "frontend");
+  assert.equal(chip.props.style.backgroundColor, "#3b82f61f");
+  assert.ok(row.find((n) => n.type === "svg" && n.props["aria-label"] === "Bug"), "type icon");
+});
+
+test("an item row shows Unassigned, falls back to initials and disables import outside the configured workspace", async () => {
+  const other = { ...RICH_ITEM, id: 43, key: "OPS-1", assignee: null, importable: false, labels: [] };
+  const { host, calls } = browseHost({ "items.list": { items: [RICH_ITEM, other], page: 1, total_pages: 1 } });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const rows = root.findAll((n) => n.type === "li");
+  assert.ok(textOf(rows[1]).includes("Unassigned"));
+
+  const img = rows[0].find((n) => n.type === "img");
+  await act(async () => img.props.onError());
+  assert.ok(textOf(rows[0]).includes("AL"), "initials when the avatar fails");
+
+  const importOther = rows[1].find((n) => n.type === "button" && textOf(n) === "Import");
+  assert.equal(importOther.props.disabled, true);
+  assert.match(importOther.props.title, /only items/i);
+  const importFirst = rows[0].find((n) => n.type === "button" && textOf(n) === "Import");
+  await act(async () => importFirst.props.onClick());
+  assert.ok(calls.some((c) => c.key === "items.import"));
+});
+
+test("the browse page lists my items, newest first, by default", async () => {
+  const { host, calls } = browseHost();
+  await render(React.createElement(bundle.makeBrowsePage(host)));
+  const lists = listCalls(calls);
+  assert.equal(lists.length, 1, "one load, after the stored view is read");
+  assert.deepEqual(lists[0].body, { view: DEFAULT_VIEW, page: 1 });
+  assert.ok(calls.some((c) => c.key === "items.facets" && c.body.scope === "configured"));
+});
+
+test("workspace, assignee, type, status, priority and sort filters combine", async () => {
+  const { host, calls } = browseHost();
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+
+  await act(async () => byLabel(root, "Windshift workspace").props.onChange({ target: { value: "all" } }));
+  await settle();
+  assert.ok(calls.some((c) => c.key === "items.facets" && c.body.scope === "all"), "facets follow the scope");
+  await act(async () => byLabel(root, "Assignee").props.onChange({ target: { value: "user:5" } }));
+  await act(async () => byLabel(root, "Type: Bug").props.onChange({ target: { checked: true } }));
+  await act(async () => byLabel(root, "Status: Open").props.onChange({ target: { checked: true } }));
+  await act(async () => byLabel(root, "Status: Done").props.onChange({ target: { checked: true } }));
+  await act(async () => byLabel(root, "Priority: High").props.onChange({ target: { checked: true } }));
+  await act(async () => byLabel(root, "Sort by").props.onChange({ target: { value: "due" } }));
+  await act(async () => byLabel(root, "Descending").props.onClick());
+  await settle();
+
+  assert.deepEqual(listCalls(calls).at(-1).body, {
+    view: { scope: "all", assignee: "user:5", types: ["Bug"], statuses: ["Open", "Done"], priorities: ["High"], sort: "due", order: "asc", search: "" },
+    page: 1,
+  });
+  assert.ok(textOf(root).includes("Status: 2"), "the trigger counts the selection");
+
+  await act(async () => byLabel(root, "Status: Open").props.onChange({ target: { checked: false } }));
+  await settle();
+  assert.deepEqual(listCalls(calls).at(-1).body.view.statuses, ["Done"]);
+
+  await act(async () => button(root, "Reset").props.onClick());
+  await settle();
+  assert.deepEqual(listCalls(calls).at(-1).body.view, DEFAULT_VIEW);
+});
+
+test("searching by key sends the key after a short pause", async () => {
+  const { host, calls } = browseHost();
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const before = listCalls(calls).length;
+  await act(async () => byLabel(root, "Search Windshift items").props.onChange({ target: { value: "WEB-12" } }));
+  assert.equal(listCalls(calls).length, before, "debounced");
+  await wait(350);
+  assert.equal(listCalls(calls).at(-1).body.view.search, "WEB-12");
+  assert.ok(bundle.isKeyQuery("web-12") && bundle.isKeyQuery("WEB-") && !bundle.isKeyQuery("fix login"));
+});
+
+test("a slow, older list answer never replaces a newer one", async () => {
+  const pending = [];
+  const { host } = browseHost({
+    "items.list": (input) => new Promise((resolve) => pending.push({ input, resolve })),
+  });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  await act(async () => byLabel(root, "Assignee").props.onChange({ target: { value: "anyone" } }));
+  assert.equal(pending.length, 2);
+  const [older, newer] = pending;
+  await act(async () => newer.resolve({ items: [{ ...RICH_ITEM, id: 2, key: "WEB-2", title: "Newer" }], page: 1, total_pages: 1 }));
+  await act(async () => older.resolve({ items: [{ ...RICH_ITEM, id: 1, key: "WEB-1", title: "Older" }], page: 1, total_pages: 1 }));
+  await settle();
+  const titles = root.findAll((n) => n.type === "a").map(textOf);
+  assert.ok(titles.includes("Newer") && !titles.includes("Older"), titles.join(", "));
+});
+
+test("the assignee filter offers only Me, Unassigned and Anyone without users:read", async () => {
+  const { host } = browseHost({ "items.facets": { ...FACETS, users: [], users_available: false, me: null } });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const select = byLabel(root, "Assignee");
+  const options = select.findAll((n) => n.type === "option").map((n) => n.props.value);
+  assert.deepEqual(options, ["me", "unassigned", "anyone"]);
+  assert.match(select.props.title, /users:read/);
+});
+
+test("the view persists per user through host storage, without the search", async () => {
+  const stored = { v: 1, view: { ...DEFAULT_VIEW, assignee: "anyone", sort: "created", search: "ignored" } };
+  const sets = [];
+  const storage = {
+    get: async (scope, scopeId, key) => (scope === "workspace" && scopeId === "ws-a" && key === "browse.view" ? { key, value: stored, updatedAt: "x" } : undefined),
+    set: async (...args) => { sets.push(args); return { updatedAt: "y" }; },
+  };
+  const { host, calls } = browseHost({}, { storage });
+  const renderer = await render(React.createElement(bundle.makeBrowsePage(host)));
+  const lists = listCalls(calls);
+  assert.equal(lists.length, 1);
+  assert.deepEqual(lists[0].body.view, { ...DEFAULT_VIEW, assignee: "anyone", sort: "created" }, "the stored view is used; search is not restored");
+
+  await act(async () => byLabel(renderer.root, "Assignee").props.onChange({ target: { value: "unassigned" } }));
+  await act(async () => byLabel(renderer.root, "Search Windshift items").props.onChange({ target: { value: "secret" } }));
+  await act(async () => renderer.unmount());
+  await settle();
+  const [scope, scopeId, key, value] = sets.at(-1);
+  assert.deepEqual([scope, scopeId, key], ["workspace", "ws-a", "browse.view"]);
+  assert.deepEqual(value, { v: 1, view: { ...DEFAULT_VIEW, assignee: "unassigned", sort: "created" } });
+});
+
+test("a broken stored view falls back to the defaults", async () => {
+  assert.deepEqual(bundle.normalizeView({ v: 1, view: { scope: 5, assignee: "boss", types: "Bug", sort: "title", order: "up" } }), DEFAULT_VIEW);
+  assert.deepEqual(bundle.normalizeView(null), DEFAULT_VIEW);
+  assert.deepEqual(bundle.normalizeView({ v: 1, view: { scope: "8", assignee: "user:5", types: ["Bug", 3] } }).types, ["Bug"]);
+  const storage = { get: async () => { throw new Error("offline"); }, set: async () => { throw new Error("offline"); } };
+  const { host, calls } = browseHost({}, { storage });
+  await render(React.createElement(bundle.makeBrowsePage(host)));
+  assert.deepEqual(listCalls(calls)[0].body.view, DEFAULT_VIEW);
+});
+
+test("the task panel has a compact toolbar: search, assignee and sort", async () => {
+  const { host, calls } = browseHost({ "task.get": () => ({ link: null, workspace_id: "ws-a" }) });
+  const root = (await render(React.createElement(bundle.makeTaskPanel(host), { taskId: "task-1", panelId: "p" }))).root;
+  assert.ok(byLabel(root, "Search Windshift items"));
+  assert.ok(byLabel(root, "Assignee"));
+  assert.ok(byLabel(root, "Sort by"));
+  assert.throws(() => byLabel(root, "Windshift workspace"), "no workspace picker in the panel");
+  assert.throws(() => byLabel(root, "Type: Bug"), "no type filter in the panel");
+  assert.equal(listCalls(calls).at(-1).body.view.scope, "configured");
+  assert.ok(textOf(root.find((n) => n.type === "li")).includes("Ada Lovelace"), "the panel uses the rich rows");
 });

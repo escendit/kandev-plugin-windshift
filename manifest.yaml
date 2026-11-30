@@ -78,6 +78,9 @@ actions:
   - key: "items.import"
     scope: "workspace"
     max_body_bytes: 16384
+  - key: "items.facets"
+    scope: "workspace"
+    max_body_bytes: 16384
   - key: "task.get"
     scope: "task"
     max_body_bytes: 16384

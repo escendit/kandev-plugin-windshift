@@ -146,6 +146,27 @@ type Item struct {
 	PriorityName  string
 	PriorityColor string
 	Done          bool
+
+	WorkspaceKey   string
+	WorkspaceName  string
+	TypeName       string
+	TypeIcon       string
+	TypeColor      string
+	PriorityIcon   string
+	AssigneeID     int
+	AssigneeName   string
+	AssigneeAvatar string
+	Labels         []Label
+	CreatedAt      string
+	UpdatedAt      string
+	DueDate        string
+}
+
+// Label is an item label. Color is normalized to #rrggbb or "".
+type Label struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Color string `json:"color"`
 }
 
 type rawItem struct {
@@ -163,6 +184,20 @@ type rawItem struct {
 	PriorityName       string  `json:"priority_name"`
 	PriorityColor      string  `json:"priority_color"`
 	CompletedAt        *string `json:"completed_at"`
+
+	WorkspaceKey   string  `json:"workspace_key"`
+	WorkspaceName  string  `json:"workspace_name"`
+	TypeName       string  `json:"item_type_name"`
+	TypeIcon       string  `json:"item_type_icon"`
+	TypeColor      string  `json:"item_type_color"`
+	PriorityIcon   string  `json:"priority_icon"`
+	AssigneeID     *int    `json:"assignee_id"`
+	AssigneeName   string  `json:"assignee_name"`
+	AssigneeAvatar string  `json:"assignee_avatar"`
+	Labels         []Label `json:"labels"`
+	CreatedAt      string  `json:"created_at"`
+	UpdatedAt      string  `json:"updated_at"`
+	DueDate        *string `json:"due_date"`
 }
 
 func (r rawItem) item() Item {
@@ -170,6 +205,19 @@ func (r rawItem) item() Item {
 		ID: r.ID, WorkspaceID: r.WorkspaceID, Key: r.Key, Title: r.Title, Description: r.Description,
 		StatusName: r.StatusName, Done: r.CompletedAt != nil,
 		StatusColor: normalizeColor(r.StatusColor), PriorityName: r.PriorityName, PriorityColor: normalizeColor(r.PriorityColor),
+		WorkspaceKey: r.WorkspaceKey, WorkspaceName: r.WorkspaceName,
+		TypeName: r.TypeName, TypeIcon: r.TypeIcon, TypeColor: normalizeColor(r.TypeColor), PriorityIcon: r.PriorityIcon,
+		AssigneeName: r.AssigneeName, AssigneeAvatar: r.AssigneeAvatar,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	}
+	if r.AssigneeID != nil {
+		it.AssigneeID = *r.AssigneeID
+	}
+	if r.DueDate != nil {
+		it.DueDate = *r.DueDate
+	}
+	for _, l := range r.Labels {
+		it.Labels = append(it.Labels, Label{ID: l.ID, Name: l.Name, Color: normalizeColor(l.Color)})
 	}
 	if r.TimeProjectID != nil && *r.TimeProjectID > 0 {
 		it.TimeProjectID = *r.TimeProjectID
@@ -179,10 +227,14 @@ func (r rawItem) item() Item {
 	return it
 }
 
-// ItemQuery filters the item list.
+// ItemQuery filters the item list. A zero WorkspaceID lists every
+// workspace the token can see. QL is ANDed with the other filters; an empty
+// Sort means newest-updated first.
 type ItemQuery struct {
 	WorkspaceID int
 	Search      string
+	QL          string
+	Sort        string
 	Page        int
 	PageSize    int
 }
@@ -194,9 +246,17 @@ type ItemPage struct {
 	TotalItems int
 }
 
-// ListItems returns items newest-updated first.
+// ListItems returns one page of items, newest-updated first unless q.Sort
+// says otherwise.
 func (c *WindshiftClient) ListItems(ctx context.Context, q ItemQuery) (*ItemPage, error) {
-	query := url.Values{"sort": {"-updated_at"}}
+	sort := q.Sort
+	if sort == "" {
+		sort = "-updated_at"
+	}
+	query := url.Values{"sort": {sort}}
+	if ql := strings.TrimSpace(q.QL); ql != "" {
+		query.Set("ql", ql)
+	}
 	if q.WorkspaceID > 0 {
 		query.Set("workspace_id", strconv.Itoa(q.WorkspaceID))
 	}
@@ -382,20 +442,123 @@ func (c *WindshiftClient) ListTimeProjects(ctx context.Context, workspaceID int)
 	return result, nil
 }
 
-// Status is a workspace status, used to pick the auto-close target.
+// Status is a workspace status. Color is its category color, normalized.
 type Status struct {
 	ID         int    `json:"id"`
 	Name       string `json:"name"`
 	BuiltinKey string `json:"builtin_key"`
+	Color      string `json:"color"`
 }
 
 // ListStatuses returns a workspace's statuses.
 func (c *WindshiftClient) ListStatuses(ctx context.Context, workspaceID int) ([]Status, error) {
 	var out struct {
-		Data []Status `json:"data"`
+		Data []struct {
+			ID         int    `json:"id"`
+			Name       string `json:"name"`
+			BuiltinKey string `json:"builtin_key"`
+			Category   *struct {
+				Color string `json:"color"`
+			} `json:"category"`
+		} `json:"data"`
 	}
 	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/workspaces/%d/statuses", workspaceID), nil, nil, &out); err != nil {
 		return nil, err
 	}
+	result := make([]Status, 0, len(out.Data))
+	for _, s := range out.Data {
+		st := Status{ID: s.ID, Name: s.Name, BuiltinKey: s.BuiltinKey}
+		if s.Category != nil {
+			st.Color = normalizeColor(s.Category.Color)
+		}
+		result = append(result, st)
+	}
+	return result, nil
+}
+
+// CatalogEntry is an item type or priority. Icon is a Lucide icon name;
+// Color is normalized to #rrggbb or "".
+type CatalogEntry struct {
+	ID        int    `json:"id"`
+	Name      string `json:"name"`
+	Icon      string `json:"icon"`
+	Color     string `json:"color"`
+	SortOrder int    `json:"sort_order"`
+}
+
+func (c *WindshiftClient) listCatalog(ctx context.Context, path string) ([]CatalogEntry, error) {
+	var out struct {
+		Data []CatalogEntry `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	for i := range out.Data {
+		out.Data[i].Color = normalizeColor(out.Data[i].Color)
+	}
 	return out.Data, nil
+}
+
+// ListItemTypes returns the item types available in a workspace.
+func (c *WindshiftClient) ListItemTypes(ctx context.Context, workspaceID int) ([]CatalogEntry, error) {
+	return c.listCatalog(ctx, fmt.Sprintf("/workspaces/%d/item-types", workspaceID))
+}
+
+// ListPriorities returns the priorities available in a workspace.
+func (c *WindshiftClient) ListPriorities(ctx context.Context, workspaceID int) ([]CatalogEntry, error) {
+	return c.listCatalog(ctx, fmt.Sprintf("/workspaces/%d/priorities", workspaceID))
+}
+
+// User is a Windshift user as the assignee picker shows it. AvatarURL is
+// exactly what Windshift returned, often a path relative to the instance.
+type User struct {
+	ID        int    `json:"id"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatar_url"`
+}
+
+type rawUser struct {
+	ID        int     `json:"id"`
+	Username  string  `json:"username"`
+	FullName  string  `json:"full_name"`
+	AvatarURL *string `json:"avatar_url"`
+}
+
+func (r rawUser) user() User {
+	u := User{ID: r.ID, Name: strings.TrimSpace(r.FullName)}
+	if u.Name == "" {
+		u.Name = r.Username
+	}
+	if r.AvatarURL != nil {
+		u.AvatarURL = *r.AvatarURL
+	}
+	return u
+}
+
+// ListAssignableUsers returns the users that can be assigned items in a
+// workspace. It needs the users:read scope.
+func (c *WindshiftClient) ListAssignableUsers(ctx context.Context, workspaceID int) ([]User, error) {
+	var out struct {
+		Data []rawUser `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/workspaces/%d/assignable-users", workspaceID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	result := make([]User, 0, len(out.Data))
+	for _, r := range out.Data {
+		result = append(result, r.user())
+	}
+	return result, nil
+}
+
+// CurrentUser returns the token's owner. It needs the users:read scope.
+func (c *WindshiftClient) CurrentUser(ctx context.Context) (*User, error) {
+	var out struct {
+		Data rawUser `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/users/me", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	u := out.Data.user()
+	return &u, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -608,4 +609,119 @@ func TestEveryActionIsDeclaredInTheManifest(t *testing.T) {
 	}
 	adminOnly := regexp.MustCompile(`key: "settings\.enable"\s+scope: "workspace"\s+access: "admin"`)
 	assert.Regexp(t, adminOnly, manifest, "only administrators turn Windshift on or off")
+}
+
+func (f *actionFixture) lastCall(path string) recordedRequest {
+	for i := len(*f.calls) - 1; i >= 0; i-- {
+		if (*f.calls)[i].Path == path {
+			return (*f.calls)[i]
+		}
+	}
+	return recordedRequest{}
+}
+
+func TestItemsListTurnsTheViewIntoAWindshiftQuery(t *testing.T) {
+	f := newActionFixture(t)
+	f.configure(t, "ws-a")
+
+	status, out := f.invoke(t, "items.list", "ws-a", "", map[string]any{"page": 2, "view": map[string]any{
+		"scope": "all", "assignee": "unassigned", "types": []string{"Bug"}, "priorities": []string{"High", "Low"},
+		"sort": "priority", "order": "desc", "search": "fix login",
+	}})
+	require.Equal(t, 200, status, out)
+	query, err := url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
+	require.NoError(t, err)
+	assert.Equal(t, "", query.Get("workspace_id"), "all workspaces")
+	assert.Equal(t, `assignee IS EMPTY AND type IN ("Bug") AND priority IN ("High", "Low")`, query.Get("ql"))
+	assert.Equal(t, "-priority", query.Get("sort"))
+	assert.Equal(t, "fix login", query.Get("search"))
+	assert.Equal(t, "2", query.Get("page"))
+
+	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"view": map[string]any{"search": "WEB-1"}})
+	require.Equal(t, 200, status, out)
+	query, _ = url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
+	assert.Equal(t, "7", query.Get("workspace_id"), "the configured workspace by default")
+	assert.Equal(t, `assignee = currentUser() AND workspaceKey = "WEB" AND key >= "WEB-1" AND key < "WEB-2"`, query.Get("ql"), "defaults to my items; a key prefix uses QL")
+	assert.Equal(t, "", query.Get("search"))
+	assert.Equal(t, "-updated_at", query.Get("sort"))
+
+	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"view": map[string]any{"scope": "12"}})
+	require.Equal(t, 200, status, out)
+	query, _ = url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
+	assert.Equal(t, "12", query.Get("workspace_id"))
+
+	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"view": map[string]any{"sort": "title"}})
+	assert.Equal(t, 400, status)
+	assert.Contains(t, out["error"], "sort")
+}
+
+func TestItemsListWithoutAViewKeepsTheOldBehaviour(t *testing.T) {
+	f := newActionFixture(t)
+	f.configure(t, "ws-a")
+	status, out := f.invoke(t, "items.list", "ws-a", "", map[string]any{"search": "login"})
+	require.Equal(t, 200, status, out)
+	query, _ := url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
+	assert.Equal(t, "7", query.Get("workspace_id"))
+	assert.Equal(t, "login", query.Get("search"))
+	assert.Equal(t, "", query.Get("ql"), "an older UI sees every assignee, as before")
+}
+
+func TestItemsListReturnsRichItems(t *testing.T) {
+	f := newActionFixture(t, map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/items": reply(200, `{"data":[
+			{"id":42,"key":"WEB-12","title":"Fix login","workspace_id":7,"workspace_key":"WEB","workspace_name":"Web",
+			 "item_type_name":"Bug","item_type_icon":"Bug","item_type_color":"red","priority_name":"High","priority_icon":"ChevronUp",
+			 "assignee_id":5,"assignee_name":"Ada","assignee_avatar":"/avatars/5.png","labels":[{"id":1,"name":"ui","color":"blue"}],
+			 "created_at":"2026-11-01T10:00:00Z","updated_at":"2026-11-30T09:00:00Z","due_date":"2026-12-24"},
+			{"id":43,"key":"OPS-1","title":"Elsewhere","workspace_id":8,"assignee_avatar":"https://evil.example/x.png"},
+			{"id":44,"key":"WEB-13","title":"Script","workspace_id":7,"assignee_id":6,"assignee_avatar":"javascript:alert(1)"}],
+			"pagination":{"page":1,"page_size":50,"total_items":3,"total_pages":1}}`),
+	})
+	f.configure(t, "ws-a")
+	status, out := f.invoke(t, "items.list", "ws-a", "", map[string]any{"view": map[string]any{"scope": "all"}})
+	require.Equal(t, 200, status, out)
+	items := out["items"].([]any)
+	require.Len(t, items, 3)
+
+	first := items[0].(map[string]any)
+	assert.Equal(t, "Bug", first["type_name"])
+	assert.Equal(t, "Bug", first["type_icon"])
+	assert.Equal(t, "#ef4444", first["type_color"])
+	assert.Equal(t, "ChevronUp", first["priority_icon"])
+	assert.Equal(t, "WEB", first["workspace_key"])
+	assert.Equal(t, "Web", first["workspace_name"])
+	assert.Equal(t, map[string]any{"id": float64(5), "name": "Ada", "avatar_url": "https://windshift.example.com/avatars/5.png"}, first["assignee"],
+		"a relative avatar is resolved against the instance")
+	assert.Equal(t, []any{map[string]any{"id": float64(1), "name": "ui", "color": "#3b82f6"}}, first["labels"])
+	assert.Equal(t, "2026-11-01T10:00:00Z", first["created_at"])
+	assert.Equal(t, "2026-11-30T09:00:00Z", first["updated_at"])
+	assert.Equal(t, "2026-12-24", first["due_date"])
+	assert.Equal(t, true, first["importable"])
+
+	second := items[1].(map[string]any)
+	assert.Equal(t, false, second["importable"], "only the configured workspace can be imported")
+	assert.Nil(t, second["assignee"], "no assignee")
+	assert.Equal(t, []any{}, second["labels"])
+	assert.Equal(t, "https://windshift.example.com/workspaces/8/items/43", second["url"])
+
+	third := items[2].(map[string]any)
+	assert.Equal(t, "", third["assignee"].(map[string]any)["avatar_url"], "unsafe avatar URLs are dropped")
+}
+
+func TestSafeAvatarURL(t *testing.T) {
+	base := "https://windshift.example.com"
+	for raw, want := range map[string]string{
+		"":                                    "",
+		"/avatars/5.png":                      base + "/avatars/5.png",
+		"avatars/5.png":                       base + "/avatars/5.png",
+		base + "/a.png":                       base + "/a.png",
+		"https://evil.example/a.png":          "",
+		"//evil.example/a.png":                "",
+		"javascript:alert(1)":                 "",
+		"data:image/png;base64,AAAA":          "",
+		"http://windshift.example.com/a.png":  "",
+		"https://windshift.example.com:8443/": "",
+	} {
+		assert.Equal(t, want, safeAvatarURL(base, raw), raw)
+	}
 }

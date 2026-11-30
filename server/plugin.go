@@ -16,6 +16,7 @@ type windshiftPlugin struct {
 	newClient func(baseURL, token string) *WindshiftClient
 	now       func() time.Time
 	taskLocks taskLocks
+	facets    facetCache
 }
 
 // taskLocks serializes work on one task. Closing and booking read the task

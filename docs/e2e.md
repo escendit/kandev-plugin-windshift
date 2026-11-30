@@ -43,7 +43,28 @@ changes status.
    - Change the URL and save without a token: Kandev asks for the token again.
      Restore the URL and token.
 2. **Browse, import, link**
-   - The **Windshift** page lists the workspace's items; search and paging work.
+   - The **Windshift** page has the Windshift icon and the dimmed subtitle
+     "Tickets across your Windshift workspaces". The toolbar and the item
+     rows use the full width of the content pane.
+   - By default it lists **your** items (assigned to the token's owner) in
+     the configured workspace, most recently updated first. Paging works.
+   - Search for a full key (`WEB-12`), a key prefix (`WEB-1`), and title text:
+     each finds the expected items.
+   - **Windshift workspace**: *All workspaces* and another workspace list
+     their items with a workspace badge; their **Import** buttons are
+     disabled with a hint. The configured workspace's items still import.
+   - Combine **Assignee** (Me, Unassigned, Anyone and, with `users:read`, a
+     person), **Type**, **Status** and **Priority** (several values each):
+     the list matches Windshift. Without `users:read` the assignee filter
+     offers only Me, Unassigned and Anyone.
+   - Sort by Updated, Created, Priority and Due date, both directions.
+   - Each row shows key, type icon and name, priority, title, status,
+     assignee (avatar or initials), "updated …" with the exact time on
+     hover, and label chips in their colors.
+   - Change filters and sort, reload the page: they are kept (the search is
+     not). Another Kandev user in the same workspace keeps their own.
+   - The task panel's Link list shows the same rows with search, assignee
+     and sort only.
    - Import item B: a Kandev task is created, linked, with a title of at most
      60 characters.
    - In another task, link item A from the task panel.

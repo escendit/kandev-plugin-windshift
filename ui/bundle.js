@@ -6,7 +6,8 @@
 //   - Integrations > Windshift: per-workspace on/off toggle, connection and
 //     automation settings; the card and header show an "Enabled" badge.
 //   - Task panel "Windshift": link the task to an item, close it, book time.
-//   - Page /windshift: browse the workspace's Windshift items and import them.
+//   - Page /windshift: browse Windshift items (search, filters, sort, across
+//     workspaces) and import those of the configured workspace.
 // Every backend call goes through host.api.invokeAction, which Kandev
 // authenticates and scopes to the workspace or task.
 
@@ -65,6 +66,136 @@ export function buildSettingsPayload(draft, token) {
 // already normalizes Windshift colors; this guards what reaches a style.
 export function safeColor(value) {
   return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value : "";
+}
+
+export const WINDSHIFT_SUBTITLE = "Tickets across your Windshift workspaces";
+
+const ASSIGNEE_MODES = ["me", "unassigned", "anyone"];
+const SORTS = [
+  { value: "updated", label: "Updated" },
+  { value: "created", label: "Created" },
+  { value: "priority", label: "Priority" },
+  { value: "due", label: "Due date" },
+];
+const VIEW_VERSION = 1;
+const VIEW_SAVE_DELAY_MS = 500;
+const SEARCH_DELAY_MS = 300;
+
+// defaultView is the browser's filter and sort before the user changes
+// anything: my items in the configured workspace, newest-updated first.
+export function defaultView() {
+  return { scope: "configured", assignee: "me", types: [], statuses: [], priorities: [], sort: "updated", order: "desc", search: "" };
+}
+
+// normalizeView reads a stored { v, view } record. Anything unknown falls
+// back to the default, and the search is never restored.
+export function normalizeView(stored) {
+  const base = defaultView();
+  const view = stored && stored.v === VIEW_VERSION && stored.view && typeof stored.view === "object" ? stored.view : {};
+  const names = (list) => (Array.isArray(list) ? list.filter((n) => typeof n === "string" && n.trim() !== "") : []);
+  const scope = typeof view.scope === "string" && (view.scope === "configured" || view.scope === "all" || /^[1-9][0-9]*$/.test(view.scope)) ? view.scope : base.scope;
+  const assignee = typeof view.assignee === "string" && (ASSIGNEE_MODES.includes(view.assignee) || /^user:[1-9][0-9]*$/.test(view.assignee)) ? view.assignee : base.assignee;
+  return {
+    scope,
+    assignee,
+    types: names(view.types),
+    statuses: names(view.statuses),
+    priorities: names(view.priorities),
+    sort: SORTS.some((o) => o.value === view.sort) ? view.sort : base.sort,
+    order: view.order === "asc" || view.order === "desc" ? view.order : base.order,
+    search: "",
+  };
+}
+
+// isKeyQuery mirrors the backend: "WEB-12" or "WEB-" is matched as a key.
+export function isKeyQuery(value) {
+  return /^[A-Za-z][A-Za-z0-9_]*-[0-9]*$/.test(String(value || "").trim());
+}
+
+function sameView(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// relativeTime returns the text ("3h ago") and the exact local time.
+export function relativeTime(iso, host) {
+  const date = new Date(iso);
+  if (!iso || Number.isNaN(date.getTime())) return null;
+  let text = "";
+  try {
+    text = host && host.utils && host.utils.formatRelativeTime ? host.utils.formatRelativeTime(iso) : "";
+  } catch {
+    text = "";
+  }
+  if (!text) {
+    const seconds = Math.round((date.getTime() - Date.now()) / 1000);
+    const units = [["year", 31536000], ["month", 2592000], ["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60]];
+    const [unit, size] = units.find(([, n]) => Math.abs(seconds) >= n) || ["second", 1];
+    text = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(Math.round(seconds / size), unit);
+  }
+  return { text, exact: date.toLocaleString() };
+}
+
+export function initials(name) {
+  const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  return ((parts[0][0] || "") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+}
+
+// Lucide icon names Windshift uses for item types and priorities, drawn as
+// simple 24x24 strokes. Unknown names render a colored dot instead.
+const ICON_PATHS = {
+  bug: "M9 7a3 3 0 0 1 6 0v1H9z M6 10h12v4a6 6 0 0 1-12 0z M12 10v10 M3 13h3 M18 13h3 M5 7l2 2 M19 7l-2 2 M5 20l2-2 M19 20l-2-2",
+  "book-open": "M2 5h6a4 4 0 0 1 4 4v11a3 3 0 0 0-3-3H2z M22 5h-6a4 4 0 0 0-4 4v11a3 3 0 0 1 3-3h7z",
+  bookmark: "M6 3h12v18l-6-4-6 4z",
+  "check-square": "M4 4h16v16H4z M8 12l3 3 5-6",
+  "square-check": "M4 4h16v16H4z M8 12l3 3 5-6",
+  "circle-check": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M8 12l3 3 5-6",
+  zap: "M13 2L4 14h7l-1 8 9-12h-7z",
+  layers: "M12 3L2 8l10 5 10-5z M2 13l10 5 10-5 M2 17l10 5 10-5",
+  "file-text": "M6 2h8l4 4v16H6z M14 2v4h4 M9 13h6 M9 17h6",
+  "git-branch": "M6 3v12 M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M18 9a9 9 0 0 1-9 9",
+  flame: "M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-5 3-7 0 2 1 3 2 3 0-3 0-6 1-8z",
+  circle: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
+  "chevron-up": "M6 15l6-6 6 6",
+  "chevrons-up": "M7 11l5-5 5 5 M7 18l5-5 5 5",
+  "chevron-down": "M6 9l6 6 6-6",
+  "chevrons-down": "M7 6l5 5 5-5 M7 13l5 5 5-5",
+  "arrow-up": "M12 19V5 M5 12l7-7 7 7",
+  "arrow-down": "M12 5v14 M19 12l-7 7-7-7",
+  minus: "M5 12h14",
+  equal: "M5 9h14 M5 15h14",
+  "alert-triangle": "M12 3L2 21h20z M12 9v5 M12 17v.5",
+  "triangle-alert": "M12 3L2 21h20z M12 9v5 M12 17v.5",
+};
+
+function iconKey(name) {
+  return String(name || "").trim().replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/[\s_]+/g, "-").toLowerCase();
+}
+
+// makeWindshiftIcon is the plugin's own mark: a ring broken by wind
+// strokes, in currentColor so it follows the host theme.
+export function makeWindshiftIcon(host) {
+  const h = host.jsx;
+  return function WindshiftIcon({ className, ...rest }) {
+    return h(
+      "svg",
+      {
+        ...rest,
+        className,
+        viewBox: "0 0 24 24",
+        fill: "none",
+        stroke: "currentColor",
+        strokeWidth: 2,
+        strokeLinecap: "round",
+        strokeLinejoin: "round",
+        "aria-hidden": rest["aria-hidden"] ?? "true",
+      },
+      h("path", { d: "M20.5 9.5A9 9 0 0 0 5.6 5.7" }),
+      h("path", { d: "M3.5 14.5a9 9 0 0 0 14.9 3.8" }),
+      h("path", { d: "M3 9.5h9a2.5 2.5 0 1 0-2.5-2.5" }),
+      h("path", { d: "M5 13h13.5a2.5 2.5 0 1 1-2.5 2.5" }),
+    );
+  };
 }
 
 function browserTimezone() {
@@ -172,10 +303,10 @@ function makeKit(host) {
     );
   }
 
-  function Select({ id, value, onChange, options, disabled }) {
+  function Select({ id, value, onChange, options, disabled, label, title, className }) {
     return h(
       "select",
-      { id, className: SELECT_CLASS, value: String(value), disabled, onChange: (e) => onChange(e.target.value) },
+      { id, "aria-label": label, title, className: className || SELECT_CLASS, value: String(value), disabled, onChange: (e) => onChange(e.target.value) },
       options.map((o) => h("option", { key: String(o.value), value: String(o.value), disabled: o.disabled }, o.label)),
     );
   }
@@ -207,10 +338,10 @@ function makeKit(host) {
   // tinted span with a colored dot; the text keeps the theme's foreground so
   // it stays readable in light and dark mode. Without one it is the muted
   // badge used before colors existed.
-  function StatusBadge({ name, color, className }) {
+  function StatusBadge({ name, color, className, icon }) {
     if (!name) return null;
     const hex = safeColor(color);
-    if (!hex) return h(ui.Badge, { variant: "secondary", className }, name);
+    if (!hex) return h(ui.Badge, { variant: "secondary", className }, icon || null, name);
     return h(
       "span",
       {
@@ -218,12 +349,32 @@ function makeKit(host) {
         className: `inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium ${className || ""}`.trim(),
         style: { borderColor: `${hex}66`, backgroundColor: `${hex}1f` },
       },
-      h("span", { "aria-hidden": "true", className: "inline-block size-2 shrink-0 rounded-full", style: { backgroundColor: hex } }),
+      icon || h("span", { "aria-hidden": "true", className: "inline-block size-2 shrink-0 rounded-full", style: { backgroundColor: hex } }),
       name,
     );
   }
 
-  return { h, ui, Field, Select, Toggle, ErrorBox, StatusBadge };
+  // CatalogIcon draws an item type or priority icon (a Lucide name) in its
+  // color; unknown names fall back to a colored dot, or nothing.
+  function CatalogIcon({ name, color, label, className }) {
+    const d = ICON_PATHS[iconKey(name)];
+    const hex = safeColor(color);
+    if (!d) {
+      if (!hex) return null;
+      return h("span", { "aria-hidden": "true", className: "inline-block size-2 shrink-0 rounded-full", style: { backgroundColor: hex } });
+    }
+    return h(
+      "svg",
+      {
+        viewBox: "0 0 24 24", fill: "none", stroke: hex || "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round",
+        className: className || "size-3.5 shrink-0",
+        ...(label ? { role: "img", "aria-label": label } : { "aria-hidden": "true" }),
+      },
+      h("path", { d }),
+    );
+  }
+
+  return { h, ui, Field, Select, Toggle, ErrorBox, StatusBadge, CatalogIcon };
 }
 
 // useAction runs an invokeAction call and tracks loading and error state.
@@ -376,7 +527,7 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
       { className: "grid gap-4" },
       h(Field, { id: "windshift-url", label: "Windshift URL" },
         h(ui.Input, { id: "windshift-url", type: "url", value: draft.base_url, placeholder: "https://windshift.example.com", onChange: (e) => set("base_url")(e.target.value) })),
-      h(Field, { id: "windshift-token", label: "API token", hint: "Needs items:read, items:write, workspaces:read, time:read and time:write. Stored encrypted for this workspace only." },
+      h(Field, { id: "windshift-token", label: "API token", hint: "Needs items:read, items:write, workspaces:read, time:read and time:write; users:read is optional and lets the item browser filter by person. Stored encrypted for this workspace only." },
         h(ui.Input, { id: "windshift-token", type: "password", autoComplete: "off", value: token, placeholder: loaded && loaded.token_set ? "Stored. Leave empty to keep it." : "crw_…", onChange: (e) => setToken(e.target.value) })),
       h("div", null, h(ui.Button, { variant: "outline", size: "sm", disabled: action.busy, onClick: loadWorkspaces }, "Load workspaces")),
       h(Field, { id: "windshift-workspace", label: "Windshift workspace" },
@@ -496,55 +647,343 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
   };
 }
 
-// ---------- Item list (shared by the task panel and the browse page) ----------
+// ---------- Item browser (shared by the task panel and the browse page) ----------
 
-function makeItemList(host) {
-  const { h, ui, ErrorBox, StatusBadge } = makeKit(host);
-  return function ItemList({ workspaceId, actionLabel, onAction, busy }) {
+// useStoredView keeps the browser's filter and sort per user and Kandev
+// workspace in host.storage (sessionStorage, then memory, when that is
+// missing or failing). The search is never stored. ready turns true once
+// the stored view was read, so the list loads only once.
+function useStoredView(host, workspaceId, key) {
+  const React = host.React;
+  const memoryKey = `windshift:${workspaceId}:${key}`;
+  const session = () => {
+    try {
+      return globalThis.sessionStorage || null;
+    } catch {
+      return null;
+    }
+  };
+  const readSession = () => {
+    try {
+      const raw = session() && session().getItem(memoryKey);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  };
+  const storage = host.storage && typeof host.storage.get === "function" ? host.storage : null;
+  const [state, setState] = React.useState(() => ({ view: normalizeView(storage ? null : readSession()), ready: !storage }));
+  const pending = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!storage) return undefined;
+    let alive = true;
+    storage
+      .get("workspace", workspaceId, key)
+      .then((entry) => (entry ? entry.value : readSession()), () => readSession())
+      .then((stored) => {
+        if (alive) setState({ view: normalizeView(stored), ready: true });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [workspaceId, key]);
+
+  const save = React.useCallback(
+    (view) => {
+      const record = { v: VIEW_VERSION, view: { ...view, search: "" } };
+      try {
+        if (session()) session().setItem(memoryKey, JSON.stringify(record));
+      } catch {
+        // Private mode or quota: the view still lives in memory.
+      }
+      if (storage && typeof storage.set === "function") storage.set("workspace", workspaceId, key, record).catch(() => {});
+    },
+    [workspaceId, key],
+  );
+
+  const flush = React.useCallback(() => {
+    if (!pending.current) return;
+    clearTimeout(pending.current.timer);
+    const { view } = pending.current;
+    pending.current = null;
+    save(view);
+  }, [save]);
+  React.useEffect(() => flush, [flush]);
+
+  const setView = React.useCallback(
+    (update) => {
+      setState((prev) => {
+        const view = typeof update === "function" ? update(prev.view) : update;
+        const stored = { ...view, search: "" };
+        if (!sameView(stored, { ...prev.view, search: "" })) {
+          if (pending.current) clearTimeout(pending.current.timer);
+          pending.current = { view: stored, timer: setTimeout(flush, VIEW_SAVE_DELAY_MS) };
+        }
+        return { ...prev, view };
+      });
+    },
+    [flush],
+  );
+  return { view: state.view, ready: state.ready, setView };
+}
+
+// useFacets reads what the filters offer for a scope. A failure only hides
+// the choices; the list keeps working.
+function useFacets(host, workspaceId, scope) {
+  const [facets, setFacets] = host.React.useState(null);
+  host.React.useEffect(() => {
+    let alive = true;
+    host.api
+      .invokeAction("items.facets", { workspaceId, body: { scope } })
+      .then((result) => (alive ? setFacets(result || null) : null), () => (alive ? setFacets(null) : null));
+    return () => {
+      alive = false;
+    };
+  }, [workspaceId, scope]);
+  return facets;
+}
+
+function makeItemBrowser(host) {
+  const { h, ui, ErrorBox, StatusBadge, CatalogIcon, Select } = makeKit(host);
+  const TOOL_SELECT = "border-input bg-transparent h-9 rounded-md border px-2 text-sm";
+
+  // MultiSelect is a filter with checkboxes: in the host's popover when it
+  // has one, otherwise in a native disclosure.
+  function MultiSelect({ label, options, value, onChange }) {
+    const selected = new Set(value);
+    const names = options.map((o) => o.name);
+    const all = options.concat(value.filter((v) => !names.includes(v)).map((name) => ({ name })));
+    if (all.length === 0) return null;
+    const toggle = (name, checked) => onChange(checked ? value.concat(name).filter((n, i, list) => list.indexOf(n) === i) : value.filter((n) => n !== name));
+    const trigger = value.length === 0 ? label : value.length === 1 ? `${label}: ${value[0]}` : `${label}: ${value.length}`;
+    const usePopover = ui.Popover && ui.PopoverTrigger && ui.PopoverContent && ui.Checkbox;
+    const list = h(
+      "div",
+      { className: "grid max-h-72 gap-1 overflow-auto" },
+      all.map((o) => {
+        const checkLabel = `${label}: ${o.name}`;
+        const checked = selected.has(o.name);
+        const box = usePopover
+          ? h(ui.Checkbox, { checked, "aria-label": checkLabel, onCheckedChange: (c) => toggle(o.name, c === true) })
+          : h("input", { type: "checkbox", checked, "aria-label": checkLabel, onChange: (e) => toggle(o.name, e.target.checked) });
+        return h(
+          "label",
+          { key: o.name, className: "hover:bg-muted flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm" },
+          box,
+          h(CatalogIcon, { name: o.icon, color: o.color }),
+          h("span", { className: "truncate" }, o.name),
+        );
+      }),
+      value.length ? h(ui.Button, { size: "sm", variant: "ghost", onClick: () => onChange([]) }, "Clear") : null,
+    );
+    if (usePopover) {
+      return h(
+        ui.Popover,
+        null,
+        h(ui.PopoverTrigger, { asChild: true }, h(ui.Button, { size: "sm", variant: value.length ? "secondary" : "outline" }, trigger)),
+        h(ui.PopoverContent, { align: "start", className: "w-60 p-2" }, list),
+      );
+    }
+    return h(
+      "details",
+      { className: "relative" },
+      h("summary", { className: "border-input flex h-9 cursor-pointer items-center rounded-md border px-3 text-sm" }, trigger),
+      h("div", { className: "bg-popover absolute z-10 mt-1 w-60 rounded-md border p-2 shadow-md" }, list),
+    );
+  }
+
+  function Toolbar({ view, change, facets, compact, defaults }) {
+    const set = (key) => (value) => change((v) => ({ ...v, [key]: value }));
+    const usersAvailable = facets ? facets.users_available !== false : false;
+    const me = facets && facets.me && facets.me.name ? `Me (${facets.me.name})` : "Me";
+    const assigneeOptions = [
+      { value: "me", label: me },
+      { value: "unassigned", label: "Unassigned" },
+      { value: "anyone", label: "Anyone" },
+    ].concat(usersAvailable ? (facets.users || []).map((u) => ({ value: `user:${u.id}`, label: u.name })) : []);
+    if (!assigneeOptions.some((o) => o.value === view.assignee)) assigneeOptions.push({ value: view.assignee, label: "Chosen person" });
+
+    const search = h(ui.Input, {
+      type: "search",
+      placeholder: "Search by key, title or text…",
+      "aria-label": "Search Windshift items",
+      className: compact ? "w-full" : "min-w-[16rem] flex-1",
+      value: view.search,
+      onChange: (e) => set("search")(e.target.value),
+    });
+    const assignee = h(Select, {
+      label: "Assignee",
+      title: usersAvailable ? "Assignee" : "Add the users:read scope to the Windshift token to pick other people.",
+      className: TOOL_SELECT,
+      value: view.assignee,
+      options: assigneeOptions,
+      onChange: set("assignee"),
+    });
+    const sort = h(
+      "div",
+      { className: "flex items-center gap-1" },
+      h(Select, { label: "Sort by", className: TOOL_SELECT, value: view.sort, options: SORTS, onChange: set("sort") }),
+      h(
+        ui.Button,
+        {
+          size: "sm",
+          variant: "outline",
+          "aria-label": view.order === "desc" ? "Descending" : "Ascending",
+          title: view.order === "desc" ? "Descending" : "Ascending",
+          onClick: () => set("order")(view.order === "desc" ? "asc" : "desc"),
+        },
+        view.order === "desc" ? "↓" : "↑",
+      ),
+    );
+    if (compact) return h("div", { className: "grid w-full gap-2" }, search, h("div", { className: "flex flex-wrap items-center gap-2" }, assignee, sort));
+
+    const configuredId = facets ? facets.configured_workspace_id : 0;
+    const workspaces = (facets && facets.workspaces) || [];
+    const configured = workspaces.find((w) => w.id === configuredId);
+    const scopeOptions = [
+      { value: "configured", label: configured ? `${configured.name} (this workspace)` : "This workspace" },
+      { value: "all", label: "All workspaces" },
+    ].concat(workspaces.filter((w) => w.id !== configuredId).map((w) => ({ value: String(w.id), label: w.key ? `${w.name} (${w.key})` : w.name })));
+    if (!scopeOptions.some((o) => o.value === view.scope)) scopeOptions.push({ value: view.scope, label: `Workspace ${view.scope}` });
+    const pick = (key) => (facets && facets[key]) || [];
+    return h(
+      "div",
+      { className: "flex w-full flex-wrap items-center gap-2" },
+      search,
+      h(Select, { label: "Windshift workspace", className: TOOL_SELECT, value: view.scope, options: scopeOptions, onChange: set("scope") }),
+      assignee,
+      h(MultiSelect, { label: "Type", options: pick("types"), value: view.types, onChange: set("types") }),
+      h(MultiSelect, { label: "Status", options: pick("statuses"), value: view.statuses, onChange: set("statuses") }),
+      h(MultiSelect, { label: "Priority", options: pick("priorities"), value: view.priorities, onChange: set("priorities") }),
+      sort,
+      sameView(view, defaults) ? null : h(ui.Button, { size: "sm", variant: "ghost", onClick: () => change(defaults) }, "Reset"),
+    );
+  }
+
+  function Avatar({ assignee }) {
+    const [failed, setFailed] = host.React.useState(false);
+    if (assignee.avatar_url && !failed) {
+      return h("img", { src: assignee.avatar_url, alt: "", referrerPolicy: "no-referrer", className: "size-4 shrink-0 rounded-full", onError: () => setFailed(true) });
+    }
+    return h("span", { "aria-hidden": "true", className: "bg-muted text-foreground inline-flex size-4 shrink-0 items-center justify-center rounded-full text-[8px] font-medium" }, initials(assignee.name));
+  }
+
+  function LabelChip({ label }) {
+    const hex = safeColor(label.color);
+    return h(
+      "span",
+      {
+        "data-label": label.name,
+        className: "inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] leading-none",
+        style: hex ? { borderColor: `${hex}66`, backgroundColor: `${hex}1f` } : undefined,
+      },
+      label.name,
+    );
+  }
+
+  function ItemRow({ item, compact, showWorkspace, actionLabel, onAction, busy }) {
+    const updated = relativeTime(item.updated_at, host);
+    const dot = h("span", { "aria-hidden": "true" }, "·");
+    const blocked = item.importable === false;
+    const labels = item.labels || [];
+    return h(
+      "li",
+      { className: "flex w-full items-start gap-3 rounded-md border p-3" },
+      h(
+        "div",
+        { className: "grid min-w-0 flex-1 gap-1" },
+        h(
+          "div",
+          { className: "text-muted-foreground flex flex-wrap items-center gap-2 text-xs" },
+          h("span", { className: "font-mono" }, item.key),
+          item.type_name
+            ? h("span", { className: "inline-flex items-center gap-1" }, h(CatalogIcon, { name: item.type_icon, color: item.type_color, label: item.type_name }), item.type_name)
+            : null,
+          h(StatusBadge, {
+            name: item.priority_name,
+            color: item.priority_color,
+            icon: item.priority_icon ? h(CatalogIcon, { name: item.priority_icon, color: item.priority_color }) : null,
+          }),
+          showWorkspace && item.workspace_key ? h(ui.Badge, { variant: "outline", title: item.workspace_name }, item.workspace_key) : null,
+        ),
+        h("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", title: item.title, className: `text-sm font-medium hover:underline ${compact ? "line-clamp-2" : "truncate"}` }, item.title),
+        h(
+          "div",
+          { className: "text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" },
+          h(StatusBadge, { name: item.status_name, color: item.status_color }),
+          item.status_name ? dot : null,
+          item.assignee
+            ? h("span", { className: "inline-flex items-center gap-1" }, h(Avatar, { assignee: item.assignee }), item.assignee.name)
+            : h("span", null, "Unassigned"),
+          updated ? dot : null,
+          updated ? h("time", { dateTime: item.updated_at, title: updated.exact }, `updated ${updated.text}`) : null,
+          labels.length ? h("span", { className: "ml-auto flex flex-wrap gap-1" }, labels.map((l) => h(LabelChip, { key: l.id || l.name, label: l }))) : null,
+        ),
+      ),
+      h(
+        ui.Button,
+        {
+          size: "sm",
+          variant: "outline",
+          disabled: busy || blocked,
+          title: blocked ? "Only items from this workspace's Windshift workspace can be imported or linked." : undefined,
+          onClick: () => onAction(item),
+          "aria-label": `${actionLabel} ${item.key}`,
+        },
+        actionLabel,
+      ),
+    );
+  }
+
+  // ItemBrowser lists items for a view. compact (the task panel) offers
+  // only search, assignee and sort, always in the configured workspace.
+  return function ItemBrowser({ workspaceId, actionLabel, onAction, busy, compact, storageKey }) {
+    const React = host.React;
     const action = useAction(host);
-    const [search, setSearch] = host.React.useState("");
-    const [page, setPage] = host.React.useState(1);
-    const [result, setResult] = host.React.useState(null);
+    const stored = useStoredView(host, workspaceId, storageKey);
+    const view = compact ? { ...stored.view, scope: "configured" } : stored.view;
+    const defaults = defaultView();
+    const facets = useFacets(host, workspaceId, view.scope);
+    const [page, setPage] = React.useState(1);
+    const [result, setResult] = React.useState(null);
+    const seq = React.useRef(0);
+    const change = React.useCallback(
+      (update) => {
+        stored.setView(update);
+        setPage(1);
+      },
+      [stored.setView],
+    );
 
-    const load = host.React.useCallback(async () => {
-      const next = await action.run("items.list", { workspaceId, body: { search, page } });
-      if (next) setResult(next);
-    }, [workspaceId, search, page]);
+    const requestKey = JSON.stringify({ view, page });
+    const load = React.useCallback(async () => {
+      const n = ++seq.current;
+      const next = await action.run("items.list", { workspaceId, body: { view, page } });
+      if (n === seq.current && next) setResult(next);
+    }, [workspaceId, requestKey]);
 
-    host.React.useEffect(() => {
-      if (!search) {
+    React.useEffect(() => {
+      if (!stored.ready) return undefined;
+      if (!view.search) {
         load();
         return undefined;
       }
-      const timer = setTimeout(load, 300);
+      const timer = setTimeout(load, SEARCH_DELAY_MS);
       return () => clearTimeout(timer);
-    }, [load]);
+    }, [load, stored.ready]);
 
     const items = (result && result.items) || [];
     return h(
       "div",
-      { className: "grid gap-3" },
-      h(ui.Input, { type: "search", placeholder: "Search Windshift items…", "aria-label": "Search Windshift items", value: search, onChange: (e) => { setSearch(e.target.value); setPage(1); } }),
+      { className: "grid w-full gap-3" },
+      h(Toolbar, { view, change, facets, compact, defaults }),
       action.error ? h(ErrorBox, { message: action.error, onRetry: load }) : null,
       !action.error && result && items.length === 0 ? h("p", { className: "text-muted-foreground text-sm" }, "No items found.") : null,
       h(
         "ul",
-        { className: "grid gap-2" },
-        items.map((item) =>
-          h(
-            "li",
-            { key: item.id, className: "flex items-center justify-between gap-2 rounded-md border p-2" },
-            h(
-              "div",
-              { className: "min-w-0" },
-              h("span", { className: "text-muted-foreground mr-2 font-mono text-xs" }, item.key),
-              h("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", className: "text-sm font-medium hover:underline" }, item.title),
-              h(StatusBadge, { name: item.status_name, color: item.status_color, className: "ml-2" }),
-              h(StatusBadge, { name: item.priority_name, color: item.priority_color, className: "ml-1" }),
-            ),
-            h(ui.Button, { size: "sm", variant: "outline", disabled: busy, onClick: () => onAction(item), "aria-label": `${actionLabel} ${item.key}` }, actionLabel),
-          ),
-        ),
+        { className: "grid w-full gap-2" },
+        items.map((item) => h(ItemRow, { key: item.id, item, compact, showWorkspace: view.scope !== "configured", actionLabel, onAction, busy })),
       ),
       result && result.total_pages > 1
         ? h(
@@ -563,7 +1002,7 @@ function makeItemList(host) {
 
 export function makeTaskPanel(host) {
   const { h, ui, Field, Select, ErrorBox, StatusBadge } = makeKit(host);
-  const ItemList = makeItemList(host);
+  const ItemList = makeItemBrowser(host);
 
   function CloseForm({ taskId, link, onDone, onCancel }) {
     const action = useAction(host);
@@ -680,7 +1119,7 @@ export function makeTaskPanel(host) {
       { className: "grid gap-3 p-3" },
       h("p", { className: "text-muted-foreground text-sm" }, "Link this task to a Windshift item."),
       action.error ? h(ErrorBox, { message: action.error }) : null,
-      h(ItemList, { workspaceId, actionLabel: "Link", busy: action.busy, onAction: linkItem }),
+      h(ItemList, { key: workspaceId, workspaceId, actionLabel: "Link", busy: action.busy, onAction: linkItem, compact: true, storageKey: "panel.view" }),
     );
   };
 }
@@ -689,7 +1128,7 @@ export function makeTaskPanel(host) {
 
 export function makeBrowsePage(host, store = makeEnabledStore(host)) {
   const { h, ErrorBox } = makeKit(host);
-  const ItemList = makeItemList(host);
+  const ItemList = makeItemBrowser(host);
   return function WindshiftBrowse() {
     const action = useAction(host);
     const [workspaceId, setWorkspaceId] = host.React.useState(() => host.context.getActiveWorkspaceId());
@@ -706,9 +1145,9 @@ export function makeBrowsePage(host, store = makeEnabledStore(host)) {
     if (!enabled) return h("p", { className: "text-muted-foreground p-6 text-sm" }, "Windshift isn't enabled for this workspace.");
     return h(
       "div",
-      { className: "mx-auto grid w-full max-w-3xl gap-4 p-6" },
+      { className: "grid w-full gap-4 p-4 md:p-6" },
       action.error ? h(ErrorBox, { message: action.error }) : null,
-      h(ItemList, { key: workspaceId, workspaceId, actionLabel: "Import", busy: action.busy, onAction: importItem }),
+      h(ItemList, { key: workspaceId, workspaceId, actionLabel: "Import", busy: action.busy, onAction: importItem, storageKey: "browse.view" }),
     );
   };
 }
@@ -732,6 +1171,7 @@ export function makeEnabledBadge(host, store) {
 window.registerKandevPlugin(PLUGIN_ID, {
   initialize(registry, host) {
     const store = makeEnabledStore(host);
+    const icon = makeWindshiftIcon(host);
     // The host keeps enabled state in memory only: publish every workspace's
     // flag now, and read new workspaces as they appear.
     const publish = (workspaceIds) => (workspaceIds || []).forEach((id) => store.ensure(id));
@@ -742,14 +1182,14 @@ window.registerKandevPlugin(PLUGIN_ID, {
       id: INTEGRATION_ID,
       label: "Windshift",
       description: "Browse, link, close and book time on Windshift items.",
-      icon: "list-checks",
+      icon,
       Component: makeSettingsPage(host, store),
       action: makeEnabledBadge(host, store),
     });
     registry.registerTaskPanel({
       id: "windshift",
       title: "Windshift",
-      icon: "list-checks",
+      icon,
       mobileEnabled: true,
       Component: makeTaskPanel(host),
       // The panel context has no workspace, so the active one stands in.
@@ -759,7 +1199,7 @@ window.registerKandevPlugin(PLUGIN_ID, {
         return store.get(workspaceId) === true;
       },
     });
-    registry.registerNavItem({ id: "windshift", label: "Windshift", path: "/windshift", icon: "list-checks", section: "integrations" });
-    registry.registerRoute("/windshift", makeBrowsePage(host, store), { topbar: { title: "Windshift" } });
+    registry.registerNavItem({ id: "windshift", label: "Windshift", path: "/windshift", icon, section: "integrations" });
+    registry.registerRoute("/windshift", makeBrowsePage(host, store), { topbar: { title: "Windshift", subtitle: WINDSHIFT_SUBTITLE, icon } });
   },
 });

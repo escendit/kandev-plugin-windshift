@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -77,6 +78,27 @@ type itemView struct {
 	Title string `json:"title"`
 	itemStatusView
 	URL string `json:"url"`
+
+	TypeName      string        `json:"type_name"`
+	TypeIcon      string        `json:"type_icon"`
+	TypeColor     string        `json:"type_color"`
+	PriorityIcon  string        `json:"priority_icon"`
+	Assignee      *assigneeView `json:"assignee"`
+	Labels        []Label       `json:"labels"`
+	CreatedAt     string        `json:"created_at"`
+	UpdatedAt     string        `json:"updated_at"`
+	DueDate       string        `json:"due_date"`
+	WorkspaceKey  string        `json:"workspace_key"`
+	WorkspaceName string        `json:"workspace_name"`
+	// Importable reports whether the item is in the configured Windshift
+	// workspace; only those can be imported or linked.
+	Importable bool `json:"importable"`
+}
+
+type assigneeView struct {
+	ID        int    `json:"id"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatar_url"`
 }
 
 // itemStatusView is an item's status and priority with colors already
@@ -96,14 +118,62 @@ func statusViewOf(it Item) itemStatusView {
 	}
 }
 
+func itemViewOf(it Item, settings WorkspaceSettings) itemView {
+	view := itemView{
+		ID: it.ID, Key: it.Key, Title: it.Title, itemStatusView: statusViewOf(it),
+		URL:      itemWebURL(settings.BaseURL, it.WorkspaceID, it.ID),
+		TypeName: it.TypeName, TypeIcon: it.TypeIcon, TypeColor: it.TypeColor, PriorityIcon: it.PriorityIcon,
+		Labels:    nonNil(it.Labels),
+		CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, DueDate: it.DueDate,
+		WorkspaceKey: it.WorkspaceKey, WorkspaceName: it.WorkspaceName,
+		Importable: it.WorkspaceID == settings.WindshiftWorkspaceID,
+	}
+	if it.AssigneeID > 0 {
+		view.Assignee = &assigneeView{ID: it.AssigneeID, Name: it.AssigneeName, AvatarURL: safeAvatarURL(settings.BaseURL, it.AssigneeAvatar)}
+	}
+	return view
+}
+
+// safeAvatarURL resolves an avatar path against the Windshift instance and
+// keeps it only when it stays on that instance's origin, so the UI never
+// loads images from (or leaks the page to) another host.
+func safeAvatarURL(baseURL, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	base, err := url.Parse(strings.TrimRight(baseURL, "/") + "/")
+	if err != nil || (base.Scheme != "https" && base.Scheme != "http") {
+		return ""
+	}
+	ref, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	resolved := base.ResolveReference(ref)
+	if resolved.Scheme != base.Scheme || resolved.Host != base.Host {
+		return ""
+	}
+	return resolved.String()
+}
+
 type itemsListBody struct {
-	Search string `json:"search"`
-	Page   int    `json:"page"`
+	// Search is the pre-view body of an older UI; View replaces it.
+	Search string      `json:"search"`
+	Page   int         `json:"page"`
+	View   *browseView `json:"view"`
 }
 
 func (p *windshiftPlugin) itemsList(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
 	var in itemsListBody
 	if err := decode(body, &in); err != nil {
+		return nil, err
+	}
+	view := browseView{Assignee: "anyone", Search: in.Search} // an older UI listed every assignee
+	if in.View != nil {
+		view = *in.View
+	}
+	if err := view.normalize(); err != nil {
 		return nil, err
 	}
 	client, settings, err := p.workspaceClient(ctx, actx.WorkspaceID)
@@ -113,16 +183,16 @@ func (p *windshiftPlugin) itemsList(ctx context.Context, actx pluginsdk.Verified
 	if in.Page < 1 {
 		in.Page = 1
 	}
-	page, err := client.ListItems(ctx, ItemQuery{WorkspaceID: settings.WindshiftWorkspaceID, Search: in.Search, Page: in.Page, PageSize: itemsPageSize})
+	page, err := client.ListItems(ctx, ItemQuery{
+		WorkspaceID: view.workspaceID(settings.WindshiftWorkspaceID), Search: view.searchParam(),
+		QL: view.ql(), Sort: view.sortParam(), Page: in.Page, PageSize: itemsPageSize,
+	})
 	if err != nil {
 		return nil, err
 	}
 	items := make([]itemView, 0, len(page.Items))
 	for _, it := range page.Items {
-		items = append(items, itemView{
-			ID: it.ID, Key: it.Key, Title: it.Title, itemStatusView: statusViewOf(it),
-			URL: itemWebURL(settings.BaseURL, it.WorkspaceID, it.ID),
-		})
+		items = append(items, itemViewOf(it, settings))
 	}
 	totalPages := page.TotalPages
 	if totalPages < 1 {
