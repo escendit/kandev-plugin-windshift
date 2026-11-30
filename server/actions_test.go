@@ -641,7 +641,7 @@ func TestItemsListTurnsTheViewIntoAWindshiftQuery(t *testing.T) {
 	require.Equal(t, 200, status, out)
 	query, _ = url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
 	assert.Equal(t, "7", query.Get("workspace_id"), "the configured workspace by default")
-	assert.Equal(t, `assignee = currentUser() AND key ~ "WEB-1"`, query.Get("ql"), "defaults to my items; a key prefix uses QL")
+	assert.Equal(t, `assignee = currentUser() AND workspaceKey = "WEB" AND key >= "WEB-1" AND key < "WEB-2"`, query.Get("ql"), "defaults to my items; a key prefix uses QL")
 	assert.Equal(t, "", query.Get("search"))
 	assert.Equal(t, "-updated_at", query.Get("sort"))
 

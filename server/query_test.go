@@ -61,8 +61,12 @@ func TestBuildQL(t *testing.T) {
 		{"filters", browseView{Assignee: "anyone", Types: []string{"Bug", "Story"}, Statuses: []string{"To Do"}, Priorities: []string{"High"}},
 			`type IN ("Bug", "Story") AND status IN ("To Do") AND priority IN ("High")`},
 		{"escaping", browseView{Assignee: "anyone", Types: []string{`Say "hi" \ bye`}}, `type IN ("Say \"hi\" \\ bye")`},
-		{"key search", browseView{Assignee: "me", Search: "web-12"}, `assignee = currentUser() AND key ~ "web-12"`},
-		{"key prefix", browseView{Assignee: "anyone", Search: "WEB-"}, `key ~ "WEB-"`},
+		{"key search", browseView{Assignee: "me", Search: "web-12"},
+			`assignee = currentUser() AND workspaceKey = "WEB" AND key >= "WEB-12" AND key < "WEB-13"`},
+		{"key prefix", browseView{Assignee: "anyone", Search: "WEB-"}, `workspaceKey = "WEB"`},
+		{"key prefix ending in 9", browseView{Assignee: "anyone", Search: "WEB-19"}, `workspaceKey = "WEB" AND key >= "WEB-19" AND key < "WEB-2"`},
+		{"key prefix of nines", browseView{Assignee: "anyone", Search: "WEB-99"}, `workspaceKey = "WEB" AND key >= "WEB-99"`},
+		{"key prefix with zero", browseView{Assignee: "anyone", Search: "WEB-10"}, `workspaceKey = "WEB" AND key >= "WEB-10" AND key < "WEB-11"`},
 		{"text search is not QL", browseView{Assignee: "anyone", Search: "fix login"}, ``},
 	}
 	for _, c := range cases {

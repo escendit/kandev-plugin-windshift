@@ -81,8 +81,8 @@ and Anyone.
 - **"Me"** in the assignee filter is the owner of the workspace's Windshift
   token, which every user of the Kandev workspace shares; see
   [#27](https://github.com/escendit/kandev-plugin-windshift/issues/27).
-- A key prefix search also matches keys that contain it, e.g. `WEB-1` finds
-  `WEB-12` (and, rarely, `XWEB-1`).
+- A key search matches every key it starts, e.g. `WEB-1` finds `WEB-1`,
+  `WEB-12` and `WEB-140`; it does not search titles or text for the key.
 - With **All workspaces**, filter choices come from the first 25 Windshift
   workspaces; the item list itself covers all of them.
 - **Disabled workspaces** still list the Windshift card under Integrations

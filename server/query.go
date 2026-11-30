@@ -151,12 +151,35 @@ func (v browseView) ql() string {
 		}
 		clauses = append(clauses, fmt.Sprintf("%s IN (%s)", f.field, strings.Join(quoted, ", ")))
 	}
-	// "~" is a case-insensitive contains, so a key also finds the keys it
-	// prefixes (WEB-12 finds WEB-120).
 	if isKeyQuery(v.Search) {
-		clauses = append(clauses, "key ~ "+qlString(v.Search))
+		clauses = append(clauses, keyPrefixQL(v.Search))
 	}
 	return strings.Join(clauses, " AND ")
+}
+
+// keyPrefixQL matches the keys that start with a key query, so WEB-12 finds
+// WEB-12 and WEB-120. Windshift's QL has no "starts with" for keys (its "~"
+// is limited to text fields), so it is a range: within the workspace, keys
+// from "WEB-12" up to, not including, "WEB-13". Windshift stores workspace
+// keys in upper case.
+func keyPrefixQL(search string) string {
+	query := strings.ToUpper(search)
+	dash := strings.LastIndex(query, "-")
+	workspaceKey, number := query[:dash], query[dash+1:]
+	clause := "workspaceKey = " + qlString(workspaceKey)
+	if number == "" {
+		return clause
+	}
+	clause += " AND key >= " + qlString(query)
+	// The upper bound bumps the last digit that isn't a 9 and drops what
+	// follows: 12 -> 13, 19 -> 2, 129 -> 13. An all-9 number has none; no
+	// key of the workspace sorts after it without starting with it.
+	next := strings.TrimRight(number, "9")
+	if next != "" {
+		next = next[:len(next)-1] + string(next[len(next)-1]+1)
+		clause += " AND key < " + qlString(workspaceKey+"-"+next)
+	}
+	return clause
 }
 
 // searchParam is the text search sent beside the QL. Key queries are
