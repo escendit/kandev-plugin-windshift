@@ -4,7 +4,7 @@
 # to window.registerKandevPlugin(...) in ui/bundle.js.
 id: "kandev-plugin-windshift"
 api_version: 2
-version: "0.1.0"
+version: "0.2.0"
 display_name: "Windshift"
 description: "Connects each Kandev workspace to a self-hosted Windshift instance: browse and import items, link them to tasks, close them and book agent time automatically when a task completes."
 author: "escendit"
