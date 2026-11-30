@@ -20,9 +20,13 @@ const maxTaskTitleRunes = 60
 // taskTitle builds the Kandev task title "<KEY>: <title>" and shortens it to
 // maxTaskTitleRunes characters (runes, not bytes) when needed. It keeps the
 // key prefix and cuts the item title at a word boundary, ending with "…".
-// The second result reports whether the title was shortened.
+// An empty title yields the key alone. The second result reports whether
+// the item title was shortened.
 func taskTitle(key, title string) (string, bool) {
 	title = strings.TrimSpace(title)
+	if title == "" {
+		return truncateRunes(key, maxTaskTitleRunes), false
+	}
 	full := fmt.Sprintf("%s: %s", key, title)
 	if utf8.RuneCountInString(full) <= maxTaskTitleRunes {
 		return full, false

@@ -307,6 +307,10 @@ func TestTaskTitle(t *testing.T) {
 	assert.Equal(t, "WEB-12: "+strings.Repeat("x", maxTaskTitleRunes-len("WEB-12: ")-1)+"…", title, "no space: hard cut")
 	assert.True(t, shortened)
 
+	title, shortened = taskTitle("WEB-12", "  ")
+	assert.Equal(t, "WEB-12", title, "an empty title leaves no dangling separator")
+	assert.False(t, shortened)
+
 	title, _ = taskTitle(strings.Repeat("K", 70), "title")
 	assert.Equal(t, maxTaskTitleRunes, utf8.RuneCountInString(title), "an over-long key is cut too")
 }
