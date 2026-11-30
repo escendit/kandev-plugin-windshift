@@ -5,11 +5,66 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 )
 
 const metadataItemIDKey = "windshift_item_id"
+
+// maxTaskTitleRunes is Kandev's limit on task title length. The plugin SDK
+// does not expose it, so it is mirrored here.
+const maxTaskTitleRunes = 60
+
+// taskTitle builds the Kandev task title "<KEY>: <title>" and shortens it to
+// maxTaskTitleRunes characters (runes, not bytes) when needed. It keeps the
+// key prefix and cuts the item title at a word boundary, ending with "…".
+// The second result reports whether the title was shortened.
+func taskTitle(key, title string) (string, bool) {
+	title = strings.TrimSpace(title)
+	full := fmt.Sprintf("%s: %s", key, title)
+	if utf8.RuneCountInString(full) <= maxTaskTitleRunes {
+		return full, false
+	}
+	prefix := key + ": "
+	budget := maxTaskTitleRunes - utf8.RuneCountInString(prefix) - 1 // room for "…"
+	if budget < 1 {
+		// The key alone is too long to keep whole; cut the full string.
+		return truncateRunes(full, maxTaskTitleRunes-1) + "…", true
+	}
+	return prefix + truncateAtWord(title, budget) + "…", true
+}
+
+// truncateAtWord returns at most limit runes of s, cut at the last space
+// when there is one, with trailing spaces and punctuation removed.
+func truncateAtWord(s string, limit int) string {
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s
+	}
+	cut := runes[:limit]
+	// Only back off to a space when the next rune doesn't already start one.
+	if !unicode.IsSpace(runes[limit]) {
+		for i := len(cut) - 1; i > 0; i-- {
+			if unicode.IsSpace(cut[i]) {
+				cut = cut[:i]
+				break
+			}
+		}
+	}
+	return strings.TrimRightFunc(string(cut), func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsPunct(r)
+	})
+}
+
+func truncateRunes(s string, limit int) string {
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s
+	}
+	return string(runes[:limit])
+}
 
 // itemView is an item as the UI shows it.
 type itemView struct {
@@ -101,14 +156,20 @@ func (p *windshiftPlugin) itemsImport(ctx context.Context, actx pluginsdk.Verifi
 	if err != nil {
 		return nil, err
 	}
-	description := strings.TrimSpace(item.Description)
-	if description != "" {
-		description += "\n\n"
+	title, shortened := taskTitle(link.ItemKey, link.ItemTitle)
+	var parts []string
+	if shortened {
+		// Kandev limits title length; keep the full item title in the task.
+		parts = append(parts, strings.TrimSpace(link.ItemTitle))
 	}
-	description += fmt.Sprintf("Windshift: [%s](%s)", link.ItemKey, link.ItemURL)
+	if d := strings.TrimSpace(item.Description); d != "" {
+		parts = append(parts, d)
+	}
+	parts = append(parts, fmt.Sprintf("Windshift: [%s](%s)", link.ItemKey, link.ItemURL))
+	description := strings.Join(parts, "\n\n")
 	task, err := p.Host().Tasks().Create(ctx, pluginsdk.CreateTaskInput{
 		WorkspaceID: actx.WorkspaceID,
-		Title:       fmt.Sprintf("%s: %s", link.ItemKey, link.ItemTitle),
+		Title:       title,
 		Description: description,
 		Metadata:    map[string]any{metadataItemIDKey: link.ItemID},
 	})
