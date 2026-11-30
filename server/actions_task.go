@@ -72,12 +72,28 @@ func truncateRunes(s string, limit int) string {
 
 // itemView is an item as the UI shows it.
 type itemView struct {
-	ID         int    `json:"id"`
-	Key        string `json:"key"`
-	Title      string `json:"title"`
-	StatusName string `json:"status_name"`
-	Done       bool   `json:"done"`
-	URL        string `json:"url"`
+	ID    int    `json:"id"`
+	Key   string `json:"key"`
+	Title string `json:"title"`
+	itemStatusView
+	URL string `json:"url"`
+}
+
+// itemStatusView is an item's status and priority with colors already
+// normalized to #rrggbb or "".
+type itemStatusView struct {
+	StatusName    string `json:"status_name"`
+	StatusColor   string `json:"status_color"`
+	PriorityName  string `json:"priority_name"`
+	PriorityColor string `json:"priority_color"`
+	Done          bool   `json:"done"`
+}
+
+func statusViewOf(it Item) itemStatusView {
+	return itemStatusView{
+		StatusName: it.StatusName, StatusColor: it.StatusColor,
+		PriorityName: it.PriorityName, PriorityColor: it.PriorityColor, Done: it.Done,
+	}
 }
 
 type itemsListBody struct {
@@ -104,7 +120,7 @@ func (p *windshiftPlugin) itemsList(ctx context.Context, actx pluginsdk.Verified
 	items := make([]itemView, 0, len(page.Items))
 	for _, it := range page.Items {
 		items = append(items, itemView{
-			ID: it.ID, Key: it.Key, Title: it.Title, StatusName: it.StatusName, Done: it.Done,
+			ID: it.ID, Key: it.Key, Title: it.Title, itemStatusView: statusViewOf(it),
 			URL: itemWebURL(settings.BaseURL, it.WorkspaceID, it.ID),
 		})
 	}
@@ -206,9 +222,26 @@ func (p *windshiftPlugin) taskGet(ctx context.Context, actx pluginsdk.VerifiedAc
 		return nil, err
 	}
 	return map[string]any{
-		"link": link, "workspace_id": actx.WorkspaceID,
+		"link": link, "workspace_id": actx.WorkspaceID, "item": p.liveItemStatus(ctx, actx.WorkspaceID, link.ItemID),
 		"booked_sessions": len(ledger.BookedSessions), "worklogs": len(ledger.WorklogIDs),
 	}, nil
+}
+
+// liveItemStatus reads the linked item's current status for the task panel.
+// It is only decoration: any failure returns nil so the panel still loads.
+func (p *windshiftPlugin) liveItemStatus(ctx context.Context, workspaceID string, itemID int) *itemStatusView {
+	ctx, cancel := context.WithTimeout(ctx, liveStatusTimeout)
+	defer cancel()
+	client, _, err := p.workspaceClient(ctx, workspaceID)
+	if err != nil {
+		return nil
+	}
+	item, err := client.GetItem(ctx, itemID)
+	if err != nil {
+		return nil
+	}
+	view := statusViewOf(*item)
+	return &view
 }
 
 func (p *windshiftPlugin) taskLink(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
@@ -241,6 +274,7 @@ type transitionView struct {
 	Name           string `json:"name"`
 	IsDone         bool   `json:"is_done"`
 	RequiresFields bool   `json:"requires_fields"`
+	Color          string `json:"color"`
 }
 
 func (p *windshiftPlugin) taskTransitions(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
@@ -257,7 +291,7 @@ func (p *windshiftPlugin) taskTransitions(ctx context.Context, actx pluginsdk.Ve
 		if o.Name == transitions.Current {
 			continue
 		}
-		options = append(options, transitionView{StatusID: o.StatusID, Name: o.Name, IsDone: isDoneStatus(o), RequiresFields: o.RequiresFields})
+		options = append(options, transitionView{StatusID: o.StatusID, Name: o.Name, IsDone: isDoneStatus(o), RequiresFields: o.RequiresFields, Color: o.Color})
 	}
 	return map[string]any{"current": transitions.Current, "options": options}, nil
 }

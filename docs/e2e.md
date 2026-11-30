@@ -47,6 +47,13 @@ changes status.
    - Import item B: a Kandev task is created, linked, with a title of at most
      60 characters.
    - In another task, link item A from the task panel.
+   - **Status colors**, in both the light and the dark theme: each item's
+     status and priority badges have a dot and tint in the same color
+     Windshift shows, and the text stays readable. A status or priority with
+     no color shows the plain grey badge. The linked view in the task panel
+     shows item A's current status and priority. **Close in Windshift** shows
+     the selected target status in its category color next to the picker,
+     and after closing, the linked view shows the new status.
 3. **Manual close**
    - On item A's task, **Close in Windshift** with a comment: the comment and
      the new status appear in Windshift.

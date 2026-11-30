@@ -58,6 +58,12 @@ export function buildSettingsPayload(draft, token) {
   };
 }
 
+// safeColor returns a #rrggbb color, or "" for anything else. The backend
+// already normalizes Windshift colors; this guards what reaches a style.
+export function safeColor(value) {
+  return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value : "";
+}
+
 function browserTimezone() {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -117,7 +123,27 @@ function makeKit(host) {
     );
   }
 
-  return { h, ui, Field, Select, Toggle, ErrorBox };
+  // StatusBadge shows a Windshift status or priority. With a color it is a
+  // tinted span with a colored dot; the text keeps the theme's foreground so
+  // it stays readable in light and dark mode. Without one it is the muted
+  // badge used before colors existed.
+  function StatusBadge({ name, color, className }) {
+    if (!name) return null;
+    const hex = safeColor(color);
+    if (!hex) return h(ui.Badge, { variant: "secondary", className }, name);
+    return h(
+      "span",
+      {
+        "data-color": hex,
+        className: `inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium ${className || ""}`.trim(),
+        style: { borderColor: `${hex}66`, backgroundColor: `${hex}1f` },
+      },
+      h("span", { "aria-hidden": "true", className: "inline-block size-2 shrink-0 rounded-full", style: { backgroundColor: hex } }),
+      name,
+    );
+  }
+
+  return { h, ui, Field, Select, Toggle, ErrorBox, StatusBadge };
 }
 
 // useAction runs an invokeAction call and tracks loading and error state.
@@ -328,7 +354,7 @@ export function makeSettingsPage(host) {
 // ---------- Item list (shared by the task panel and the browse page) ----------
 
 function makeItemList(host) {
-  const { h, ui, ErrorBox } = makeKit(host);
+  const { h, ui, ErrorBox, StatusBadge } = makeKit(host);
   return function ItemList({ workspaceId, actionLabel, onAction, busy }) {
     const action = useAction(host);
     const [search, setSearch] = host.React.useState("");
@@ -368,7 +394,8 @@ function makeItemList(host) {
               { className: "min-w-0" },
               h("span", { className: "text-muted-foreground mr-2 font-mono text-xs" }, item.key),
               h("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", className: "text-sm font-medium hover:underline" }, item.title),
-              item.status_name ? h(ui.Badge, { variant: "secondary", className: "ml-2" }, item.status_name) : null,
+              h(StatusBadge, { name: item.status_name, color: item.status_color, className: "ml-2" }),
+              h(StatusBadge, { name: item.priority_name, color: item.priority_color, className: "ml-1" }),
             ),
             h(ui.Button, { size: "sm", variant: "outline", disabled: busy, onClick: () => onAction(item), "aria-label": `${actionLabel} ${item.key}` }, actionLabel),
           ),
@@ -390,7 +417,7 @@ function makeItemList(host) {
 // ---------- Task panel ----------
 
 export function makeTaskPanel(host) {
-  const { h, ui, Field, Select, ErrorBox } = makeKit(host);
+  const { h, ui, Field, Select, ErrorBox, StatusBadge } = makeKit(host);
   const ItemList = makeItemList(host);
 
   function CloseForm({ taskId, link, onDone, onCancel }) {
@@ -413,11 +440,14 @@ export function makeTaskPanel(host) {
       if (result) onDone(`${link.item_key} closed`);
     }
     if (!options) return action.error ? h(ErrorBox, { message: action.error, onRetry: onCancel }) : h("p", { className: "text-sm" }, "Loading statuses…");
+    const selected = options.find((o) => o.status_id === statusId);
     return h(
       "div",
       { className: "grid gap-3 rounded-md border p-3" },
       h(Field, { id: "windshift-close-to", label: "Move to status" },
-        h(Select, { id: "windshift-close-to", value: statusId, onChange: (v) => setStatusId(Number(v)), options: options.map((o) => ({ value: o.status_id, label: o.requires_fields ? `${o.name} (needs fields, use Windshift)` : o.name, disabled: o.requires_fields })) })),
+        h("div", { className: "flex items-center gap-2" },
+          h(Select, { id: "windshift-close-to", value: statusId, onChange: (v) => setStatusId(Number(v)), options: options.map((o) => ({ value: o.status_id, label: o.requires_fields ? `${o.name} (needs fields, use Windshift)` : o.name, disabled: o.requires_fields })) }),
+          selected ? h(StatusBadge, { name: selected.name, color: selected.color, className: "shrink-0" }) : null)),
       h(Field, { id: "windshift-close-comment", label: "Comment (optional)" },
         h(ui.Textarea, { id: "windshift-close-comment", rows: 3, value: comment, placeholder: "Summary, PR link…", onChange: (e) => setComment(e.target.value) })),
       action.error ? h(ErrorBox, { message: action.error }) : null,
@@ -427,7 +457,7 @@ export function makeTaskPanel(host) {
     );
   }
 
-  function LinkedView({ taskId, link, onUnlinked }) {
+  function LinkedView({ taskId, link, item, onUnlinked, onClosed }) {
     const action = useAction(host);
     const [closing, setClosing] = host.React.useState(false);
     async function book() {
@@ -444,10 +474,12 @@ export function makeTaskPanel(host) {
       { className: "grid gap-3" },
       h("div", null,
         h("span", { className: "text-muted-foreground mr-2 font-mono text-xs" }, link.item_key),
-        h("a", { href: link.item_url, target: "_blank", rel: "noopener noreferrer", className: "font-medium hover:underline" }, link.item_title)),
+        h("a", { href: link.item_url, target: "_blank", rel: "noopener noreferrer", className: "font-medium hover:underline" }, link.item_title),
+        item ? h(StatusBadge, { name: item.status_name, color: item.status_color, className: "ml-2" }) : null,
+        item ? h(StatusBadge, { name: item.priority_name, color: item.priority_color, className: "ml-1" }) : null),
       action.error ? h(ErrorBox, { message: action.error }) : null,
       closing
-        ? h(CloseForm, { taskId, link, onCancel: () => setClosing(false), onDone: (msg) => { setClosing(false); host.toast?.success?.(msg); } })
+        ? h(CloseForm, { taskId, link, onCancel: () => setClosing(false), onDone: (msg) => { setClosing(false); host.toast?.success?.(msg); onClosed?.(); } })
         : h("div", { className: "flex flex-wrap gap-2" },
             h(ui.Button, { size: "sm", onClick: () => setClosing(true), disabled: action.busy }, "Close in Windshift"),
             h(ui.Button, { size: "sm", variant: "outline", onClick: book, disabled: action.busy }, "Book agent time"),
@@ -470,14 +502,32 @@ export function makeTaskPanel(host) {
       load();
     }, [load]);
 
+    // refreshStatus re-reads only the linked item's live status (after a
+    // link or close), keeping the rest of the panel state as it is. Only the
+    // latest read is applied, and only while the same item is still linked,
+    // so a slow reply cannot show a previous item's status.
+    const statusSeq = host.React.useRef(0);
+    const refreshStatus = host.React.useCallback(async () => {
+      const seq = ++statusSeq.current;
+      const result = await host.api.invokeAction("task.get", { taskId }).catch(() => null);
+      if (seq !== statusSeq.current) return;
+      setState((prev) => {
+        if (!prev || !prev.link || !result || !result.link || result.link.item_id !== prev.link.item_id) return { ...prev, item: null };
+        return { ...prev, item: result.item || null };
+      });
+    }, [taskId]);
+
     async function linkItem(item) {
       const result = await action.run("task.link", { taskId, body: { item_id: item.id } });
-      if (result) setState((prev) => ({ ...prev, link: result.link }));
+      if (!result) return;
+      // Drop the previous item's status, then read the new item's.
+      setState((prev) => ({ ...prev, link: result.link, item: null }));
+      refreshStatus();
     }
 
     if (!state && action.error) return h("div", { className: "p-3" }, h(ErrorBox, { message: action.error, onRetry: load }));
     if (!state) return h("p", { className: "p-3 text-sm" }, "Loading…");
-    if (state.link) return h("div", { className: "p-3" }, h(LinkedView, { taskId, link: state.link, onUnlinked: () => setState((prev) => ({ ...prev, link: null })) }));
+    if (state.link) return h("div", { className: "p-3" }, h(LinkedView, { taskId, link: state.link, item: state.item, onClosed: refreshStatus, onUnlinked: () => { statusSeq.current++; setState((prev) => ({ ...prev, link: null, item: null })); } }));
     return h(
       "div",
       { className: "grid gap-3 p-3" },
