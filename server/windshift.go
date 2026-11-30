@@ -142,6 +142,9 @@ type Item struct {
 	Title         string
 	Description   string
 	StatusName    string
+	StatusColor   string
+	PriorityName  string
+	PriorityColor string
 	Done          bool
 }
 
@@ -156,6 +159,9 @@ type rawItem struct {
 	Title              string  `json:"title"`
 	Description        string  `json:"description"`
 	StatusName         string  `json:"status_name"`
+	StatusColor        string  `json:"status_color"`
+	PriorityName       string  `json:"priority_name"`
+	PriorityColor      string  `json:"priority_color"`
 	CompletedAt        *string `json:"completed_at"`
 }
 
@@ -163,6 +169,7 @@ func (r rawItem) item() Item {
 	it := Item{
 		ID: r.ID, WorkspaceID: r.WorkspaceID, Key: r.Key, Title: r.Title, Description: r.Description,
 		StatusName: r.StatusName, Done: r.CompletedAt != nil,
+		StatusColor: normalizeColor(r.StatusColor), PriorityName: r.PriorityName, PriorityColor: normalizeColor(r.PriorityColor),
 	}
 	if r.TimeProjectID != nil && *r.TimeProjectID > 0 {
 		it.TimeProjectID = *r.TimeProjectID
@@ -236,6 +243,7 @@ type Transition struct {
 	BuiltinKey     string
 	Value          string
 	RequiresFields bool
+	Color          string
 }
 
 // Transitions lists the statuses allowed from the item's current status.
@@ -254,6 +262,7 @@ func (c *WindshiftClient) AvailableTransitions(ctx context.Context, itemID int) 
 				Name       string `json:"name"`
 				BuiltinKey string `json:"builtin_key"`
 				Value      string `json:"value"`
+				Color      string `json:"category_color"`
 				Screen     *struct {
 					RequiredFieldCount int `json:"required_field_count"`
 				} `json:"screen"`
@@ -268,6 +277,7 @@ func (c *WindshiftClient) AvailableTransitions(ctx context.Context, itemID int) 
 		result.Options = append(result.Options, Transition{
 			StatusID: o.ID, Name: o.Name, BuiltinKey: o.BuiltinKey, Value: o.Value,
 			RequiresFields: o.Screen != nil && o.Screen.RequiredFieldCount > 0,
+			Color:          normalizeColor(o.Color),
 		})
 	}
 	return result, nil

@@ -53,6 +53,7 @@ func reply(status int, body string) func(http.ResponseWriter) {
 func TestClientListItemsSendsFiltersAndToken(t *testing.T) {
 	client, calls := fakeWindshift(t, map[string]func(http.ResponseWriter){
 		"GET /rest/api/v2/items": reply(200, `{"data":[{"id":42,"key":"WEB-12","title":"Fix login","status_name":"In Progress",
+			"status_color":"blue","priority_name":"High","priority_color":"#F97316",
 			"workspace_id":7,"time_project_id":4,"completed_at":null}],"pagination":{"page":2,"page_size":25,"total_items":26,"total_pages":2}}`),
 	})
 	page, err := client.ListItems(context.Background(), ItemQuery{WorkspaceID: 7, Search: "login", Page: 2, PageSize: 25})
@@ -68,7 +69,10 @@ func TestClientListItemsSendsFiltersAndToken(t *testing.T) {
 	assert.Contains(t, call.Query, "sort=-updated_at")
 
 	require.Len(t, page.Items, 1)
-	assert.Equal(t, Item{ID: 42, Key: "WEB-12", Title: "Fix login", StatusName: "In Progress", WorkspaceID: 7, TimeProjectID: 4}, page.Items[0])
+	assert.Equal(t, Item{
+		ID: 42, Key: "WEB-12", Title: "Fix login", StatusName: "In Progress", WorkspaceID: 7, TimeProjectID: 4,
+		StatusColor: "#3b82f6", PriorityName: "High", PriorityColor: "#f97316",
+	}, page.Items[0], "colors are normalized to #rrggbb")
 	assert.Equal(t, 2, page.TotalPages)
 	assert.Equal(t, 26, page.TotalItems)
 }
@@ -76,9 +80,9 @@ func TestClientListItemsSendsFiltersAndToken(t *testing.T) {
 func TestClientTransitionsCommentAndWorklog(t *testing.T) {
 	client, calls := fakeWindshift(t, map[string]func(http.ResponseWriter){
 		"GET /rest/api/v2/items/42/available-transitions": reply(200, `{"data":{"current_status":"In Progress","available_transitions":[
-			{"id":2,"name":"In Progress","builtin_key":"in_progress","value":"in_progress"},
-			{"id":9,"name":"Done","builtin_key":"done","value":"done"},
-			{"id":11,"name":"Rejected","builtin_key":"","value":"rejected","screen":{"id":1,"name":"s","field_count":1,"required_field_count":1}}]}}`),
+			{"id":2,"name":"In Progress","builtin_key":"in_progress","value":"in_progress","category_color":"blue"},
+			{"id":9,"name":"Done","builtin_key":"done","value":"done","category_color":"#22C55E"},
+			{"id":11,"name":"Rejected","builtin_key":"","value":"rejected","category_color":"url(x)","screen":{"id":1,"name":"s","field_count":1,"required_field_count":1}}]}}`),
 		"POST /rest/api/v2/items/42/transition": reply(200, `{"data":{"no_op":false}}`),
 		"POST /rest/api/v2/items/42/comments":   reply(201, `{"data":{"id":5}}`),
 		"POST /rest/api/v2/time/worklogs":       reply(201, `{"data":{"id":77}}`),
@@ -89,8 +93,8 @@ func TestClientTransitionsCommentAndWorklog(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "In Progress", transitions.Current)
 	assert.Equal(t, []Transition{
-		{StatusID: 2, Name: "In Progress", BuiltinKey: "in_progress", Value: "in_progress"},
-		{StatusID: 9, Name: "Done", BuiltinKey: "done", Value: "done"},
+		{StatusID: 2, Name: "In Progress", BuiltinKey: "in_progress", Value: "in_progress", Color: "#3b82f6"},
+		{StatusID: 9, Name: "Done", BuiltinKey: "done", Value: "done", Color: "#22c55e"},
 		{StatusID: 11, Name: "Rejected", Value: "rejected", RequiresFields: true},
 	}, transitions.Options)
 
@@ -162,7 +166,8 @@ func TestNewWindshiftClientNormalizesBaseURL(t *testing.T) {
 
 func TestClientItemUsesInheritedTimeProject(t *testing.T) {
 	client, _ := fakeWindshift(t, map[string]func(http.ResponseWriter){
-		"GET /rest/api/v2/items/42": reply(200, `{"data":{"id":42,"workspace_id":7,"key":"WEB-12","title":"Fix login","time_project_id":null,"effective_project_id":3}}`),
+		"GET /rest/api/v2/items/42": reply(200, `{"data":{"id":42,"workspace_id":7,"key":"WEB-12","title":"Fix login","time_project_id":null,"effective_project_id":3,
+			"status_name":"Open","status_color":"#6B778C","priority_name":"Low"}}`),
 		"GET /rest/api/v2/items/43": reply(200, `{"data":{"id":43,"workspace_id":7,"key":"WEB-13","title":"Own project","time_project_id":4,"effective_project_id":3}}`),
 	})
 	ctx := context.Background()
@@ -170,6 +175,9 @@ func TestClientItemUsesInheritedTimeProject(t *testing.T) {
 	inherited, err := client.GetItem(ctx, 42)
 	require.NoError(t, err)
 	assert.Equal(t, 3, inherited.TimeProjectID, "an inherited time project is used when the item has none of its own")
+	assert.Equal(t, "#6b778c", inherited.StatusColor)
+	assert.Equal(t, "Low", inherited.PriorityName)
+	assert.Empty(t, inherited.PriorityColor, "a missing color stays empty")
 
 	own, err := client.GetItem(ctx, 43)
 	require.NoError(t, err)
