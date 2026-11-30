@@ -20,12 +20,23 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
 - **Per-workspace connection**: instance URL, API token (stored as an encrypted
   plugin secret per workspace), and Windshift workspace. Each Kandev workspace
   is configured independently under **Settings > Integrations > Windshift**.
-- **Browse and import**: the **Windshift** page lists Windshift items and
-  imports an item as a linked Kandev task.
+- **Browse and start tasks**: the **Windshift** page lists Windshift items. Each
+  item has a **+ Task ▾** menu of prompt presets (Implement, Investigate, Fix
+  bug, Plan by default).
+  - Picking a preset opens Kandev's own create-task dialog, prefilled with the
+    title `KEY: title` (shortened to 60 characters), the preset's prompt and
+    a `Windshift: [KEY](url)` link. Nothing starts until you confirm it there,
+    after choosing one or more repositories, the branch, the agent and the
+    executor.
+  - The created task is linked to the item, as if linked from the task panel.
+  - The repositories and base branches you chose last time are preselected
+    for the next item of the same Windshift workspace, first by item type.
+    This is kept per user. Kandev itself remembers your last agent and
+    executor.
   - Search by item key (`WEB-12`), key prefix (`WEB-1`), title or text.
   - Browse the configured Windshift workspace, another one, or **All
-    workspaces**. Only items of the configured workspace can be imported or
-    linked; the others show a disabled button.
+    workspaces**. Only items of the configured workspace can start or be
+    linked to a task; the others show a disabled button.
   - Filter by assignee (**Me** by default, Unassigned, Anyone, or a person),
     item type, status and priority, with several values each.
   - Sort by updated (default, newest first), created, priority or due date.
@@ -34,6 +45,11 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
   - Filters and sort are kept per user and Kandev workspace; the search is not.
   - The task panel's **Link** list has the same rows with search, assignee and
     sort.
+- **Task presets**: under **Settings > Integrations > Windshift > Task presets**
+  each user edits their own presets (name, hint, icon and prompt), adds,
+  removes and reorders them, or resets them to the defaults. They apply in every
+  workspace. Prompts can use `{{key}}`, `{{title}}`, `{{url}}` and
+  `{{description}}`; unknown placeholders are left as they are.
 - **Task panel**: link a task to an item, close the item (optional comment,
   allowed statuses only), book agent time, or unlink. Retrying a close that
   failed after its comment was posted does not post the comment again.
@@ -77,7 +93,15 @@ and Anyone.
 - Changing settings or the token requires a Kandev administrator.
 - Changing the Windshift URL requires entering the token again; the stored token
   is only ever sent to the URL it was saved with.
-- Only items in the configured Windshift workspace can be linked or imported.
+- Only items in the configured Windshift workspace can be linked or start a task.
+- The repositories cannot be preselected from the item's Windshift
+  **Development** section (linked branches and pull requests): Windshift does
+  not expose it to API tokens yet; see
+  [#29](https://github.com/escendit/kandev-plugin-windshift/issues/29).
+- The create-task dialog cannot be given a branch name; Kandev's branch policy
+  names the task's branch.
+- **+ Task** needs Kandev to have loaded the workspace's workflow; if it has
+  not, open the workspace's board once and try again.
 - **"Me"** in the assignee filter is the owner of the workspace's Windshift
   token, which every user of the Kandev workspace shares; see
   [#27](https://github.com/escendit/kandev-plugin-windshift/issues/27).

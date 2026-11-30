@@ -7,7 +7,10 @@
 //     automation settings; the card and header show an "Enabled" badge.
 //   - Task panel "Windshift": link the task to an item, close it, book time.
 //   - Page /windshift: browse Windshift items (search, filters, sort, across
-//     workspaces) and import those of the configured workspace.
+//     workspaces). Items of the configured workspace get a "+ Task" preset
+//     menu that opens Kandev's own create-task dialog, prefilled, and links
+//     the created task.
+//   - Integrations > Windshift > Task presets: each user's own presets.
 // Every backend call goes through host.api.invokeAction, which Kandev
 // authenticates and scopes to the workspace or task.
 
@@ -15,6 +18,7 @@ const PLUGIN_ID = "kandev-plugin-windshift";
 const INTEGRATION_ID = "windshift";
 const ENABLE_LABEL = "Enable Windshift for this workspace";
 const INCREMENTS = [5, 10, 15, 30, 60];
+const BLOCKED_TITLE = "Only items from this workspace's Windshift workspace can start or be linked to a task.";
 const SELECT_CLASS =
   "border-input bg-transparent h-9 w-full rounded-md border px-3 text-sm disabled:opacity-50";
 
@@ -139,6 +143,140 @@ export function initials(name) {
   const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "?";
   return ((parts[0][0] || "") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+}
+
+// ---------- "+ Task" presets (exported for tests) ----------
+
+// PRESET_ICONS are the icon choices a preset can have, the same set as
+// Kandev's GitHub and Jira presets.
+export const PRESET_ICONS = ["code", "search", "bug", "check", "sparkle", "eye", "message", "tool"];
+const PRESETS_VERSION = 1;
+const LAUNCH_VERSION = 1;
+
+// DEFAULT_PRESETS open Kandev's create-task dialog with these prompts. The
+// Windshift link is always added below the prompt, so templates need not
+// repeat {{url}}.
+export const DEFAULT_PRESETS = [
+  {
+    id: "implement",
+    label: "Implement",
+    hint: "Build it and open a pull request",
+    icon: "code",
+    prompt_template: "Implement Windshift item {{key}}: {{title}}\n\n{{description}}\n\nWhen it is done and tested, open a pull request that mentions {{key}}.",
+  },
+  {
+    id: "investigate",
+    label: "Investigate",
+    hint: "Find the root cause and summarize",
+    icon: "search",
+    prompt_template: "Investigate Windshift item {{key}}: {{title}}\n\n{{description}}\n\nFind the root cause and summarize what you found and how to fix it. Do not change any code yet.",
+  },
+  {
+    id: "fix-bug",
+    label: "Fix bug",
+    hint: "Reproduce, fix and add a test",
+    icon: "bug",
+    prompt_template: "Fix the bug in Windshift item {{key}}: {{title}}\n\n{{description}}\n\nFirst reproduce it, then fix it and add a regression test that fails without the fix.",
+  },
+  {
+    id: "plan",
+    label: "Plan",
+    hint: "Break it down into an implementation plan",
+    icon: "check",
+    prompt_template: "Plan Windshift item {{key}}: {{title}}\n\n{{description}}\n\nBreak it down into an implementation plan: the steps, the files involved, risks and open questions. Do not write code yet.",
+  },
+];
+
+const PLACEHOLDER = /\{\{\s*(key|title|url|description)\s*\}\}/g;
+
+// interpolateTemplate fills {{key}}, {{title}}, {{url}} and {{description}}.
+// Unknown placeholders are left as they are, like Kandev's presets do.
+export function interpolateTemplate(template, values) {
+  return String(template || "").replace(PLACEHOLDER, (_m, name) => {
+    const value = String((values && values[name]) || "").trim();
+    return name === "description" && !value ? "(no description)" : value;
+  });
+}
+
+let presetSeq = 0;
+function newPresetId() {
+  presetSeq += 1;
+  return `preset-${Date.now().toString(36)}-${presetSeq}`;
+}
+
+// normalizePresets reads a stored { v, presets } record. Invalid entries are
+// dropped; with nothing valid left the defaults are used.
+export function normalizePresets(stored) {
+  const list = stored && stored.v === PRESETS_VERSION && Array.isArray(stored.presets) ? stored.presets : [];
+  const seen = new Set();
+  const presets = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== "object") continue;
+    const label = typeof raw.label === "string" ? raw.label.trim() : "";
+    const template = typeof raw.prompt_template === "string" ? raw.prompt_template.trim() : "";
+    if (!label || !template) continue;
+    let id = typeof raw.id === "string" ? raw.id.trim() : "";
+    if (!id || seen.has(id)) id = newPresetId();
+    seen.add(id);
+    presets.push({
+      id,
+      label,
+      hint: typeof raw.hint === "string" ? raw.hint.trim() : "",
+      icon: PRESET_ICONS.includes(raw.icon) ? raw.icon : "sparkle",
+      prompt_template: template,
+    });
+  }
+  return presets.length ? presets : DEFAULT_PRESETS;
+}
+
+function repositoryRows(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter((r) => r && typeof r.repository_id === "string" && r.repository_id)
+    .map((r) => ({ repository_id: r.repository_id, base_branch: typeof r.base_branch === "string" ? r.base_branch : "" }));
+}
+
+// buildDialogValues prefills TaskCreateDialog for an item and a preset.
+// Remembered repositories that the workspace no longer has are dropped.
+export function buildDialogValues(draft, preset, remembered, context) {
+  const template = (preset && preset.prompt_template) || "";
+  const parts = [];
+  // Kandev limits the title; keep the whole item title in the task.
+  if (draft.title_shortened && !/\{\{\s*title\s*\}\}/.test(template)) parts.push(draft.title);
+  parts.push(interpolateTemplate(template, draft).trim());
+  parts.push(`Windshift: [${draft.key}](${draft.url})`);
+  const known = new Set(((context && context.repositories) || []).map((r) => r.id));
+  const repositories = repositoryRows(remembered).filter((r) => known.has(r.repository_id));
+  const values = { title: draft.task_title, description: parts.filter(Boolean).join("\n\n") };
+  if (repositories.length) {
+    values.repositories = repositories;
+    // Hosts that predate multi-repository prefill read the first one.
+    values.repositoryId = repositories[0].repository_id;
+    if (repositories[0].base_branch) values.branch = repositories[0].base_branch;
+  }
+  return values;
+}
+
+function launchRecord(record, windshiftWorkspaceId) {
+  return record && record.v === LAUNCH_VERSION && record.windshift_workspace_id === windshiftWorkspaceId ? record : null;
+}
+
+// rememberedRepositories returns the repositories last used for an item type
+// in a Windshift workspace, or the last ones used for any type.
+export function rememberedRepositories(record, windshiftWorkspaceId, typeName) {
+  const current = launchRecord(record, windshiftWorkspaceId);
+  if (!current) return [];
+  const byType = current.by_type && typeof current.by_type === "object" ? current.by_type : {};
+  if (typeName && Object.prototype.hasOwnProperty.call(byType, typeName)) return repositoryRows(byType[typeName]);
+  return repositoryRows(current.default);
+}
+
+// rememberLaunch records the repositories of a task created from an item.
+export function rememberLaunch(record, windshiftWorkspaceId, typeName, task) {
+  const current = launchRecord(record, windshiftWorkspaceId);
+  const rows = repositoryRows(task && task.repositories);
+  const byType = { ...((current && current.by_type) || {}) };
+  if (typeName) byType[typeName] = rows;
+  return { v: LAUNCH_VERSION, windshift_workspace_id: windshiftWorkspaceId, default: rows, by_type: byType };
 }
 
 // Lucide icon names Windshift uses for item types and priorities, drawn as
@@ -622,6 +760,85 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
     );
   }
 
+  // PresetsSection edits the user's "+ Task" presets. They are the user's
+  // own (host.storage), so this saves separately from the admin-only
+  // connection settings above.
+  function PresetsSection() {
+    const stored = usePresets(host);
+    const [draft, setDraft] = host.React.useState(stored.presets);
+    const [error, setError] = host.React.useState("");
+    const [saving, setSaving] = host.React.useState(false);
+    host.React.useEffect(() => setDraft(stored.presets), [stored.presets]);
+
+    const update = (index, key, value) => setDraft((list) => list.map((p, i) => (i === index ? { ...p, [key]: value } : p)));
+    const move = (index, delta) =>
+      setDraft((list) => {
+        const next = list.slice();
+        const [preset] = next.splice(index, 1);
+        next.splice(index + delta, 0, preset);
+        return next;
+      });
+    const remove = (index) => setDraft((list) => list.filter((_, i) => i !== index));
+    const add = () => setDraft((list) => list.concat({ id: newPresetId(), label: "", hint: "", icon: "sparkle", prompt_template: "" }));
+
+    async function save() {
+      if (draft.length === 0 || draft.some((p) => !String(p.label).trim() || !String(p.prompt_template).trim())) {
+        setError("Each preset needs a name and a prompt.");
+        return;
+      }
+      setError("");
+      setSaving(true);
+      try {
+        const persisted = await stored.save(draft);
+        if (persisted) host.toast?.success?.("Task presets saved");
+        else host.toast?.error?.("Kandev did not store your presets; they are kept for this browser session only.");
+      } finally {
+        setSaving(false);
+      }
+    }
+
+    // Edits made before the stored presets arrive would be overwritten.
+    if (!stored.ready) return h("p", { className: "text-muted-foreground text-sm" }, "Loading…");
+    const iconOptions = PRESET_ICONS.map((name) => ({ value: name, label: name[0].toUpperCase() + name.slice(1) }));
+    return h(
+      "div",
+      { className: "grid gap-4" },
+      h("p", { className: "text-muted-foreground text-xs" },
+        "Placeholders: {{key}}, {{title}}, {{url}} and {{description}}. The Windshift link is always added below the prompt."),
+      draft.map((preset, index) => {
+        const n = index + 1;
+        const name = preset.label || `preset ${n}`;
+        return h(
+          "div",
+          { key: preset.id, className: "grid gap-2 rounded-md border p-3" },
+          h(
+            "div",
+            { className: "grid gap-2 md:grid-cols-[1fr_1fr_10rem]" },
+            h(ui.Input, { "aria-label": `Preset ${n} name`, placeholder: "Name", value: preset.label, onChange: (e) => update(index, "label", e.target.value) }),
+            h(ui.Input, { "aria-label": `Preset ${n} hint`, placeholder: "Hint", value: preset.hint, onChange: (e) => update(index, "hint", e.target.value) }),
+            h(Select, { label: `Preset ${n} icon`, value: preset.icon, options: iconOptions, onChange: (v) => update(index, "icon", v) }),
+          ),
+          h(ui.Textarea, { "aria-label": `Preset ${n} prompt`, rows: 4, value: preset.prompt_template, onChange: (e) => update(index, "prompt_template", e.target.value) }),
+          h(
+            "div",
+            { className: "flex flex-wrap gap-2" },
+            h(ui.Button, { size: "sm", variant: "ghost", disabled: index === 0, "aria-label": `Move ${name} up`, onClick: () => move(index, -1) }, "↑"),
+            h(ui.Button, { size: "sm", variant: "ghost", disabled: index === draft.length - 1, "aria-label": `Move ${name} down`, onClick: () => move(index, 1) }, "↓"),
+            h(ui.Button, { size: "sm", variant: "ghost", "aria-label": `Remove ${name}`, onClick: () => remove(index) }, "Remove"),
+          ),
+        );
+      }),
+      error ? h(ErrorBox, { message: error }) : null,
+      h(
+        "div",
+        { className: "flex flex-wrap gap-2" },
+        h(ui.Button, { variant: "outline", size: "sm", onClick: add }, "Add preset"),
+        h(ui.Button, { size: "sm", onClick: save, disabled: saving }, saving ? "Saving…" : "Save presets"),
+        h(ui.Button, { variant: "ghost", size: "sm", onClick: () => setDraft(DEFAULT_PRESETS) }, "Reset to defaults"),
+      ),
+    );
+  }
+
   return function WindshiftSettings({ workspaceId }) {
     const base = useWorkspaceSettings(workspaceId);
     const state = { ...base, workspaceId };
@@ -643,8 +860,115 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
       section("Automation", "What happens when a linked Kandev task completes.", h(AutomationSection, { state })),
       section("Time booking", "How agent time is measured and rounded.", h(TimeSection, { state })),
       h(Footer, { state, token, setToken }),
+      section("Task presets", "Your own presets for the + Task menu, used in every workspace.", h(PresetsSection)),
     );
   };
+}
+
+// ---------- Per-user storage ----------
+
+const LAUNCH_KEY = "launch.last";
+const PRESETS_SCOPE = ["instance", "user", "task.presets"];
+
+function sessionStore() {
+  try {
+    return globalThis.sessionStorage || null;
+  } catch {
+    return null;
+  }
+}
+
+function sessionKey(scope, scopeId, key) {
+  return `windshift:${scope}:${scopeId}:${key}`;
+}
+
+function readSessionValue(scope, scopeId, key) {
+  try {
+    const raw = sessionStore() && sessionStore().getItem(sessionKey(scope, scopeId, key));
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+// readUserValue reads a per-user value from host.storage, falling back to
+// sessionStorage when the host has no storage or it fails. It never throws.
+async function readUserValue(host, scope, scopeId, key) {
+  const storage = host.storage && typeof host.storage.get === "function" ? host.storage : null;
+  if (!storage) return readSessionValue(scope, scopeId, key);
+  try {
+    const entry = await storage.get(scope, scopeId, key);
+    return entry ? entry.value : readSessionValue(scope, scopeId, key);
+  } catch {
+    return readSessionValue(scope, scopeId, key);
+  }
+}
+
+// writeUserValue keeps a copy in sessionStorage and saves it to
+// host.storage. It reports whether host.storage took it, and never throws.
+async function writeUserValue(host, scope, scopeId, key, value) {
+  try {
+    if (sessionStore()) sessionStore().setItem(sessionKey(scope, scopeId, key), JSON.stringify(value));
+  } catch {
+    // Private mode or quota: host.storage still has it.
+  }
+  const storage = host.storage && typeof host.storage.set === "function" ? host.storage : null;
+  if (!storage) return false;
+  try {
+    await storage.set(scope, scopeId, key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// usePresets returns the user's "+ Task" presets (the defaults until they
+// edit them). save writes them for every workspace.
+function usePresets(host) {
+  const React = host.React;
+  const [state, setState] = React.useState({ presets: DEFAULT_PRESETS, ready: false });
+  React.useEffect(() => {
+    let alive = true;
+    readUserValue(host, ...PRESETS_SCOPE).then((stored) => {
+      if (alive) setState({ presets: normalizePresets(stored), ready: true });
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const save = React.useCallback(async (presets) => {
+    const record = { v: PRESETS_VERSION, presets: normalizePresets({ v: PRESETS_VERSION, presets }) };
+    setState({ presets: record.presets, ready: true });
+    return writeUserValue(host, ...PRESETS_SCOPE, record);
+  }, []);
+  return { ...state, save };
+}
+
+// Simple 24x24 strokes for the preset icons.
+const PRESET_ICON_PATHS = {
+  code: "M16 18l6-6-6-6 M8 6l-6 6 6 6",
+  search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M21 21l-5-5",
+  bug: ICON_PATHS.bug,
+  check: "M4 12l5 5L20 6",
+  sparkle: "M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z",
+  eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  message: "M4 4h16v12H8l-4 4z",
+  tool: "M14 6a4 4 0 0 0 5 5l-9 9a2 2 0 0 1-3-3z",
+};
+
+function makePresetIcons(host) {
+  const h = host.jsx;
+  const icons = {};
+  for (const name of PRESET_ICONS) {
+    icons[name] = function PresetIcon({ className }) {
+      return h(
+        "svg",
+        { className, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
+        h("path", { d: PRESET_ICON_PATHS[name] }),
+      );
+    };
+  }
+  return icons;
 }
 
 // ---------- Item browser (shared by the task panel and the browse page) ----------
@@ -882,7 +1206,7 @@ function makeItemBrowser(host) {
     );
   }
 
-  function ItemRow({ item, compact, showWorkspace, actionLabel, onAction, busy }) {
+  function ItemRow({ item, compact, showWorkspace, renderAction }) {
     const updated = relativeTime(item.updated_at, host);
     const dot = h("span", { "aria-hidden": "true" }, "·");
     const blocked = item.importable === false;
@@ -921,24 +1245,15 @@ function makeItemBrowser(host) {
           labels.length ? h("span", { className: "ml-auto flex flex-wrap gap-1" }, labels.map((l) => h(LabelChip, { key: l.id || l.name, label: l }))) : null,
         ),
       ),
-      h(
-        ui.Button,
-        {
-          size: "sm",
-          variant: "outline",
-          disabled: busy || blocked,
-          title: blocked ? "Only items from this workspace's Windshift workspace can be imported or linked." : undefined,
-          onClick: () => onAction(item),
-          "aria-label": `${actionLabel} ${item.key}`,
-        },
-        actionLabel,
-      ),
+      renderAction(item, blocked),
     );
   }
 
   // ItemBrowser lists items for a view. compact (the task panel) offers
   // only search, assignee and sort, always in the configured workspace.
-  return function ItemBrowser({ workspaceId, actionLabel, onAction, busy, compact, storageKey }) {
+  // renderAction(item, blocked) draws the row's control; blocked items are
+  // outside the configured Windshift workspace.
+  return function ItemBrowser({ workspaceId, renderAction, compact, storageKey }) {
     const React = host.React;
     const action = useAction(host);
     const stored = useStoredView(host, workspaceId, storageKey);
@@ -983,7 +1298,7 @@ function makeItemBrowser(host) {
       h(
         "ul",
         { className: "grid w-full gap-2" },
-        items.map((item) => h(ItemRow, { key: item.id, item, compact, showWorkspace: view.scope !== "configured", actionLabel, onAction, busy })),
+        items.map((item) => h(ItemRow, { key: item.id, item, compact, showWorkspace: view.scope !== "configured", renderAction })),
       ),
       result && result.total_pages > 1
         ? h(
@@ -1119,7 +1434,14 @@ export function makeTaskPanel(host) {
       { className: "grid gap-3 p-3" },
       h("p", { className: "text-muted-foreground text-sm" }, "Link this task to a Windshift item."),
       action.error ? h(ErrorBox, { message: action.error }) : null,
-      h(ItemList, { key: workspaceId, workspaceId, actionLabel: "Link", busy: action.busy, onAction: linkItem, compact: true, storageKey: "panel.view" }),
+      h(ItemList, {
+        key: workspaceId,
+        workspaceId,
+        compact: true,
+        storageKey: "panel.view",
+        renderAction: (item, blocked) =>
+          h(ui.Button, { size: "sm", variant: "outline", disabled: action.busy || blocked, title: blocked ? BLOCKED_TITLE : undefined, onClick: () => linkItem(item), "aria-label": `Link ${item.key}` }, "Link"),
+      }),
     );
   };
 }
@@ -1127,17 +1449,108 @@ export function makeTaskPanel(host) {
 // ---------- Browse page ----------
 
 export function makeBrowsePage(host, store = makeEnabledStore(host)) {
-  const { h, ErrorBox } = makeKit(host);
+  const { h, ui } = makeKit(host);
   const ItemList = makeItemBrowser(host);
-  return function WindshiftBrowse() {
-    const action = useAction(host);
-    const [workspaceId, setWorkspaceId] = host.React.useState(() => host.context.getActiveWorkspaceId());
-    host.React.useEffect(() => host.context.subscribeActiveWorkspace(() => setWorkspaceId(host.context.getActiveWorkspaceId())), []);
-    const enabled = store.useEnabled(workspaceId);
-    async function importItem(item) {
-      const result = await action.run("items.import", { workspaceId, body: { item_id: item.id } });
-      if (result) host.toast?.success?.(`Imported ${item.key} as a Kandev task`);
+  const icons = makePresetIcons(host);
+  const React = host.React;
+
+  // StartTaskControl is a row's "+ Task" menu: the host's preset dropdown,
+  // or a disabled button for an item that cannot start a task here.
+  function StartTaskControl({ item, blocked, presets, busy, onStart }) {
+    const Menu = ui.IntegrationStartTaskMenu;
+    if (blocked || busy || !Menu || !ui.TaskCreateDialog) {
+      const title = blocked ? BLOCKED_TITLE : busy ? "Opening…" : "This Kandev version cannot open its create-task dialog for plugins.";
+      return h(ui.Button, { size: "sm", variant: "outline", disabled: true, title, "aria-label": `Start a task from ${item.key}` }, "+ Task");
     }
+    return h(Menu, {
+      presets: presets.map((p) => ({ id: p.id, label: p.label, hint: p.hint, icon: icons[p.icon] || icons.sparkle })),
+      onSelect: (chosen) => onStart(item, presets.find((p) => p.id === chosen.id) || presets[0]),
+      triggerLabel: "Task",
+      triggerAriaLabel: `Start a task from ${item.key}`,
+      itemTestId: "windshift-task-preset",
+    });
+  }
+
+  // useTaskLauncher opens Kandev's create-task dialog for an item and a
+  // preset, then links the created task to the item. Nothing is created
+  // until the user confirms the dialog.
+  function useTaskLauncher(workspaceId) {
+    const [launch, setLaunch] = React.useState(null);
+    const [busy, setBusy] = React.useState(false);
+    // A launch belongs to the workspace it started in: switching workspaces
+    // drops an open dialog and any draft still loading.
+    const current = React.useRef(workspaceId);
+    React.useEffect(() => {
+      current.current = workspaceId;
+      setLaunch(null);
+    }, [workspaceId]);
+
+    const start = React.useCallback(
+      async (item, preset) => {
+        const context = (host.context.getTaskCreationContext && host.context.getTaskCreationContext(workspaceId)) || null;
+        if (!context) {
+          host.toast?.error?.("Kandev has not loaded a workflow for this workspace yet. Open the workspace's board once, then try again.");
+          return;
+        }
+        setBusy(true);
+        try {
+          const draft = await host.api.invokeAction("items.draft", { workspaceId, body: { item_id: item.id } });
+          const record = await readUserValue(host, "workspace", workspaceId, LAUNCH_KEY);
+          if (current.current !== workspaceId) return;
+          const remembered = rememberedRepositories(record, draft.windshift_workspace_id, draft.type_name);
+          setLaunch({ workspaceId, draft, context, values: buildDialogValues(draft, preset, remembered, context) });
+        } catch (err) {
+          host.toast?.error?.(errorMessage(err));
+        } finally {
+          setBusy(false);
+        }
+      },
+      [workspaceId],
+    );
+
+    const onSuccess = React.useCallback(
+      async (task, _mode, meta) => {
+        if (!launch || !task || !task.id) return;
+        const { draft, workspaceId: launchWorkspaceId } = launch;
+        setLaunch(null);
+        let linked = true;
+        try {
+          await host.api.invokeAction("task.link", { taskId: task.id, body: { item_id: draft.item_id } });
+        } catch (err) {
+          linked = false;
+          host.toast?.error?.(`Created the task, but linking it to ${draft.key} failed: ${errorMessage(err)}`);
+        }
+        const record = await readUserValue(host, "workspace", launchWorkspaceId, LAUNCH_KEY);
+        await writeUserValue(host, "workspace", launchWorkspaceId, LAUNCH_KEY, rememberLaunch(record, draft.windshift_workspace_id, draft.type_name, task));
+        if (linked) host.toast?.success?.(`Created a task for ${draft.key}`);
+        if (!meta || meta.autoFocus !== false) host.navigate?.(`/t/${encodeURIComponent(task.id)}`);
+      },
+      [launch],
+    );
+
+    const dialog =
+      launch && ui.TaskCreateDialog
+        ? h(ui.TaskCreateDialog, {
+            open: true,
+            mode: "create",
+            workspaceId: launch.workspaceId,
+            workflowId: launch.context.workflowId,
+            defaultStepId: launch.context.defaultStepId,
+            steps: launch.context.steps,
+            initialValues: launch.values,
+            onOpenChange: (open) => (open ? null : setLaunch(null)),
+            onSuccess,
+          })
+        : null;
+    return { start, busy, dialog };
+  }
+
+  return function WindshiftBrowse() {
+    const [workspaceId, setWorkspaceId] = React.useState(() => host.context.getActiveWorkspaceId());
+    React.useEffect(() => host.context.subscribeActiveWorkspace(() => setWorkspaceId(host.context.getActiveWorkspaceId())), []);
+    const enabled = store.useEnabled(workspaceId);
+    const { presets } = usePresets(host);
+    const launcher = useTaskLauncher(workspaceId);
     if (!workspaceId) return h("p", { className: "p-6" }, "Choose a workspace first.");
     // The nav item cannot be hidden per workspace, so a disabled workspace
     // gets one neutral line instead of an item list that would fail.
@@ -1146,8 +1559,13 @@ export function makeBrowsePage(host, store = makeEnabledStore(host)) {
     return h(
       "div",
       { className: "grid w-full gap-4 p-4 md:p-6" },
-      action.error ? h(ErrorBox, { message: action.error }) : null,
-      h(ItemList, { key: workspaceId, workspaceId, actionLabel: "Import", busy: action.busy, onAction: importItem, storageKey: "browse.view" }),
+      h(ItemList, {
+        key: workspaceId,
+        workspaceId,
+        storageKey: "browse.view",
+        renderAction: (item, blocked) => h(StartTaskControl, { item, blocked, presets, busy: launcher.busy, onStart: launcher.start }),
+      }),
+      launcher.dialog,
     );
   };
 }
@@ -1181,7 +1599,7 @@ window.registerKandevPlugin(PLUGIN_ID, {
     registry.registerIntegrationSettings({
       id: INTEGRATION_ID,
       label: "Windshift",
-      description: "Browse, link, close and book time on Windshift items.",
+      description: "Browse, start tasks from, link, close and book time on Windshift items.",
       icon,
       Component: makeSettingsPage(host, store),
       action: makeEnabledBadge(host, store),

@@ -32,6 +32,17 @@ function fakeUI() {
     Alert: el("div", { role: "alert" }),
     AlertTitle: el("strong"),
     AlertDescription: el("p"),
+    // Stands in for the host's dropdown: one button per preset.
+    IntegrationStartTaskMenu({ presets, onSelect, triggerLabel, triggerAriaLabel }) {
+      return React.createElement(
+        "div",
+        { "data-menu": triggerLabel, "aria-label": triggerAriaLabel },
+        presets.map((p) => React.createElement("button", { key: p.id, type: "button", "data-preset-id": p.id, onClick: () => onSelect(p) }, p.label)),
+      );
+    },
+    TaskCreateDialog() {
+      return React.createElement("div", { "data-dialog": "create" });
+    },
     Switch({ checked, onCheckedChange, id, disabled }) {
       return React.createElement("input", {
         type: "checkbox", role: "switch", id, disabled, checked: !!checked,
@@ -41,8 +52,20 @@ function fakeUI() {
   };
 }
 
-function fakeHost(routes, { workspaceIds = ["ws-a"], enabledControl = false, storage = null } = {}) {
+const DRAFT = {
+  item_id: 42, windshift_workspace_id: 7, key: "WEB-12", title: "Fix login", url: "https://w/42",
+  description: "Users cannot log in.", type_name: "Bug", task_title: "WEB-12: Fix login", title_shortened: false,
+};
+
+const TASK_CONTEXT = {
+  workspaceId: "ws-a", workflowId: "wf-1", defaultStepId: "step-1",
+  steps: [{ id: "step-1", title: "Todo" }, { id: "step-2", title: "Doing" }],
+  repositories: [{ id: "repo-1", name: "web" }, { id: "repo-2", name: "api" }],
+};
+
+function fakeHost(routes, { workspaceIds = ["ws-a"], enabledControl = false, storage = null, taskContext = TASK_CONTEXT } = {}) {
   const calls = [];
+  const navigations = [];
   const toasts = [];
   const published = [];
   const workspaceListeners = [];
@@ -69,8 +92,10 @@ function fakeHost(routes, { workspaceIds = ["ws-a"], enabledControl = false, sto
         workspaceListeners.push(fn);
         return () => {};
       },
+      getTaskCreationContext: (workspaceId) => (taskContext && taskContext.workspaceId === workspaceId ? taskContext : null),
+      subscribeTaskCreationContext: () => () => {},
     },
-    navigate: () => {},
+    navigate: (href) => navigations.push(href),
     ...(storage ? { storage } : {}),
     api: {
       async invokeAction(key, input = {}) {
@@ -82,7 +107,7 @@ function fakeHost(routes, { workspaceIds = ["ws-a"], enabledControl = false, sto
     },
   };
   const announceWorkspaces = (ids) => workspaceListeners.forEach((fn) => fn(ids));
-  return { host, calls, toasts, published, announceWorkspaces };
+  return { host, calls, toasts, published, announceWorkspaces, navigations };
 }
 
 function textOf(node) {
@@ -184,7 +209,7 @@ test("settings page loads per workspace and saves without resending the token", 
 
   const autoBook = root.find((n) => n.props.role === "switch" && n.props.id === "windshift-auto-book");
   await act(async () => autoBook.props.onChange({ target: { checked: true } }));
-  await act(async () => button(root, "Save").props.onClick());
+  await act(async () => root.find((n) => n.type === "button" && textOf(n) === "Save").props.onClick());
   await settle();
 
   const save = calls.find((c) => c.key === "settings.save");
@@ -689,7 +714,8 @@ function browseHost(extra = {}, options = {}) {
     "settings.enabled": { enabled: true },
     "items.facets": FACETS,
     "items.list": { items: [RICH_ITEM], page: 1, total_pages: 1 },
-    "items.import": { task_id: "t" },
+    "items.draft": DRAFT,
+    "task.link": (input) => ({ link: { item_id: input.body.item_id } }),
     ...extra,
   }, options);
 }
@@ -729,7 +755,7 @@ test("an item row shows key, type, priority, title, status, assignee, updated ti
   assert.ok(row.find((n) => n.type === "svg" && n.props["aria-label"] === "Bug"), "type icon");
 });
 
-test("an item row shows Unassigned, falls back to initials and disables import outside the configured workspace", async () => {
+test("an item row shows Unassigned, falls back to initials and disables + Task outside the configured workspace", async () => {
   const other = { ...RICH_ITEM, id: 43, key: "OPS-1", assignee: null, importable: false, labels: [] };
   const { host, calls } = browseHost({ "items.list": { items: [RICH_ITEM, other], page: 1, total_pages: 1 } });
   const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
@@ -740,12 +766,14 @@ test("an item row shows Unassigned, falls back to initials and disables import o
   await act(async () => img.props.onError());
   assert.ok(textOf(rows[0]).includes("AL"), "initials when the avatar fails");
 
-  const importOther = rows[1].find((n) => n.type === "button" && textOf(n) === "Import");
-  assert.equal(importOther.props.disabled, true);
-  assert.match(importOther.props.title, /only items/i);
-  const importFirst = rows[0].find((n) => n.type === "button" && textOf(n) === "Import");
-  await act(async () => importFirst.props.onClick());
-  assert.ok(calls.some((c) => c.key === "items.import"));
+  assert.throws(() => rows[0].find((n) => n.type === "button" && textOf(n) === "Import"), "Import is gone");
+  const menu = rows[0].find((n) => n.props["data-menu"] === "Task");
+  assert.equal(menu.props["aria-label"], "Start a task from WEB-12");
+  assert.throws(() => rows[1].find((n) => n.props["data-menu"]), "no preset menu for another workspace's item");
+  const blocked = rows[1].find((n) => n.type === "button" && textOf(n).includes("Task"));
+  assert.equal(blocked.props.disabled, true);
+  assert.match(blocked.props.title, /only items/i);
+  assert.ok(!calls.some((c) => c.key === "items.draft"), "nothing is read until a preset is picked");
 });
 
 test("the browse page lists my items, newest first, by default", async () => {
@@ -866,4 +894,336 @@ test("the task panel has a compact toolbar: search, assignee and sort", async ()
   assert.throws(() => byLabel(root, "Type: Bug"), "no type filter in the panel");
   assert.equal(listCalls(calls).at(-1).body.view.scope, "configured");
   assert.ok(textOf(root.find((n) => n.type === "li")).includes("Ada Lovelace"), "the panel uses the rich rows");
+});
+
+// ---------- "+ Task" presets ----------
+
+test("templates fill key, title, url and description and keep unknown placeholders", () => {
+  const values = { key: "WEB-12", title: "Fix login", url: "https://w/42", description: "Broken." };
+  assert.equal(
+    bundle.interpolateTemplate("{{key}} {{ title }} {{url}}\n{{description}} {{assignee}}", values),
+    "WEB-12 Fix login https://w/42\nBroken. {{assignee}}",
+  );
+  assert.equal(bundle.interpolateTemplate("{{description}}", { ...values, description: "  " }), "(no description)");
+  assert.equal(bundle.interpolateTemplate("$& {{title}}", { ...values, title: "a $1 b" }), "$& a $1 b", "replacement patterns stay literal");
+});
+
+test("default presets: Implement, Investigate, Fix bug and Plan, each using the item", () => {
+  const presets = bundle.DEFAULT_PRESETS;
+  assert.deepEqual(presets.map((p) => p.label), ["Implement", "Investigate", "Fix bug", "Plan"]);
+  for (const p of presets) {
+    assert.ok(p.id && p.hint && bundle.PRESET_ICONS.includes(p.icon), p.id);
+    assert.match(p.prompt_template, /\{\{key\}\}/);
+    assert.match(p.prompt_template, /\{\{description\}\}/);
+  }
+});
+
+test("stored presets are validated and fall back to the defaults", () => {
+  assert.deepEqual(bundle.normalizePresets(null), bundle.DEFAULT_PRESETS);
+  assert.deepEqual(bundle.normalizePresets({ v: 2, presets: [] }), bundle.DEFAULT_PRESETS, "unknown version");
+  assert.deepEqual(bundle.normalizePresets({ v: 1, presets: [{ id: "x", label: " ", prompt_template: "t" }] }), bundle.DEFAULT_PRESETS, "nothing valid left");
+  const presets = bundle.normalizePresets({ v: 1, presets: [
+    { id: "a", label: " Review ", hint: 3, icon: "nope", prompt_template: " Review {{key}} " },
+    { id: "a", label: "Dup", prompt_template: "x" },
+    { label: "No id", prompt_template: "y" },
+    "junk",
+  ] });
+  assert.equal(presets.length, 3, "junk is dropped");
+  assert.deepEqual(presets[0], { id: "a", label: "Review", hint: "", icon: "sparkle", prompt_template: "Review {{key}}" });
+  assert.deepEqual(presets.slice(1).map((p) => p.label), ["Dup", "No id"]);
+  const ids = presets.map((p) => p.id);
+  assert.equal(new Set(ids).size, 3, "a missing or duplicate id gets a fresh one");
+});
+
+test("dialog values: title, prompt, link and the remembered repositories that still exist", () => {
+  const preset = { id: "p", label: "Implement", hint: "", icon: "code", prompt_template: "Implement {{key}}: {{title}}\n\n{{description}}" };
+  const context = { workspaceId: "ws-a", workflowId: "wf", defaultStepId: "s1", steps: [], repositories: [{ id: "r1" }, { id: "r2" }] };
+  const values = bundle.buildDialogValues(DRAFT, preset, [{ repository_id: "gone", base_branch: "main" }, { repository_id: "r2", base_branch: "dev" }], context);
+  assert.equal(values.title, "WEB-12: Fix login");
+  assert.equal(values.description, "Implement WEB-12: Fix login\n\nUsers cannot log in.\n\nWindshift: [WEB-12](https://w/42)");
+  assert.deepEqual(values.repositories, [{ repository_id: "r2", base_branch: "dev" }]);
+  assert.equal(values.repositoryId, "r2", "older hosts read the single repository");
+  assert.equal(values.branch, "dev");
+
+  const none = bundle.buildDialogValues(DRAFT, preset, [], context);
+  assert.equal(none.repositories, undefined, "nothing preselected");
+  assert.equal(none.repositoryId, undefined);
+  assert.equal(none.branch, undefined);
+});
+
+test("a shortened title is kept whole in the prompt unless the template already has it", () => {
+  const long = { ...DRAFT, title: "A very long title", task_title: "WEB-12: A very…", title_shortened: true };
+  const context = { repositories: [] };
+  const without = bundle.buildDialogValues(long, { prompt_template: "Do {{key}}" }, [], context);
+  assert.equal(without.description, "A very long title\n\nDo WEB-12\n\nWindshift: [WEB-12](https://w/42)");
+  const withTitle = bundle.buildDialogValues(long, { prompt_template: "Do {{title}}" }, [], context);
+  assert.equal(withTitle.description, "Do A very long title\n\nWindshift: [WEB-12](https://w/42)");
+});
+
+test("the last repositories are remembered per Windshift workspace and item type", () => {
+  const task = { id: "t1", repositories: [{ repository_id: "r1", base_branch: "main", checkout_branch: "x" }, { repository_id: "r2" }] };
+  let record = bundle.rememberLaunch(null, 7, "Bug", task);
+  const rows = [{ repository_id: "r1", base_branch: "main" }, { repository_id: "r2", base_branch: "" }];
+  assert.deepEqual(record, { v: 1, windshift_workspace_id: 7, default: rows, by_type: { Bug: rows } });
+  assert.deepEqual(bundle.rememberedRepositories(record, 7, "Bug"), rows);
+  assert.deepEqual(bundle.rememberedRepositories(record, 7, "Story"), rows, "other types use the last choice");
+
+  record = bundle.rememberLaunch(record, 7, "Story", { repositories: [{ repository_id: "r3", base_branch: "dev" }] });
+  assert.deepEqual(bundle.rememberedRepositories(record, 7, "Bug"), rows, "Bug keeps its own");
+  assert.deepEqual(bundle.rememberedRepositories(record, 7, "Task"), [{ repository_id: "r3", base_branch: "dev" }]);
+  assert.deepEqual(bundle.rememberedRepositories(record, 8, "Bug"), [], "another Windshift workspace starts clean");
+  assert.deepEqual(bundle.rememberedRepositories({ v: 9 }, 7, "Bug"), []);
+  assert.deepEqual(bundle.rememberLaunch(record, 8, "Bug", { repositories: [] }), { v: 1, windshift_workspace_id: 8, default: [], by_type: { Bug: [] } }, "switching workspaces drops the old record");
+});
+
+function memoryStorage(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  const sets = [];
+  return {
+    sets,
+    data,
+    get: async (scope, scopeId, key) => {
+      const k = `${scope}/${scopeId}/${key}`;
+      return data.has(k) ? { key, value: data.get(k), updatedAt: "x" } : undefined;
+    },
+    set: async (scope, scopeId, key, value) => {
+      sets.push([scope, scopeId, key, value]);
+      data.set(`${scope}/${scopeId}/${key}`, value);
+      return { updatedAt: "y" };
+    },
+  };
+}
+
+async function pickPreset(root, presetId) {
+  const row = root.find((n) => n.type === "li");
+  const item = row.find((n) => n.type === "button" && n.props["data-preset-id"] === presetId);
+  await act(async () => item.props.onClick());
+  await settle();
+}
+
+const dialogOf = (host, root) => root.findAllByType(host.ui.TaskCreateDialog)[0];
+
+test("picking a preset opens Kandev's create-task dialog, prefilled", async () => {
+  const storage = memoryStorage({
+    "workspace/ws-a/launch.last": { v: 1, windshift_workspace_id: 7, default: [{ repository_id: "repo-2", base_branch: "dev" }], by_type: {} },
+  });
+  const { host, calls } = browseHost({}, { storage });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const menu = root.find((n) => n.props["data-menu"] === "Task");
+  assert.deepEqual(menu.findAll((n) => n.type === "button").map(textOf), ["Implement", "Investigate", "Fix bug", "Plan"]);
+  assert.equal(dialogOf(host, root), undefined, "no dialog before a pick");
+
+  await pickPreset(root, "fix-bug");
+  assert.deepEqual(calls.find((c) => c.key === "items.draft"), { key: "items.draft", workspaceId: "ws-a", body: { item_id: 42 } });
+  const dialog = dialogOf(host, root);
+  assert.ok(dialog, "the native dialog is open");
+  const props = dialog.props;
+  assert.equal(props.open, true);
+  assert.equal(props.mode, "create");
+  assert.equal(props.workspaceId, "ws-a");
+  assert.equal(props.workflowId, "wf-1");
+  assert.equal(props.defaultStepId, "step-1");
+  assert.deepEqual(props.steps, TASK_CONTEXT.steps);
+  assert.equal(props.initialValues.title, "WEB-12: Fix login");
+  assert.match(props.initialValues.description, /^Fix the bug in Windshift item WEB-12: Fix login\n\nUsers cannot log in\./);
+  assert.match(props.initialValues.description, /Windshift: \[WEB-12\]\(https:\/\/w\/42\)$/);
+  assert.deepEqual(props.initialValues.repositories, [{ repository_id: "repo-2", base_branch: "dev" }]);
+  assert.ok(!calls.some((c) => c.key === "task.link"), "nothing is linked until the user confirms");
+});
+
+test("confirming the dialog links the task, remembers the repositories and opens the task", async () => {
+  const storage = memoryStorage();
+  const { host, calls, toasts, navigations } = browseHost({}, { storage });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  await pickPreset(root, "implement");
+  assert.equal(dialogOf(host, root).props.initialValues.repositories, undefined, "nothing remembered yet");
+
+  const task = { id: "task-9", repositories: [{ repository_id: "repo-1", base_branch: "main" }] };
+  await act(async () => dialogOf(host, root).props.onSuccess(task, "create", { autoFocus: true }));
+  await settle();
+  assert.deepEqual(calls.find((c) => c.key === "task.link"), { key: "task.link", taskId: "task-9", body: { item_id: 42 } });
+  assert.deepEqual(storage.sets.find((s) => s[2] === "launch.last"), [
+    "workspace", "ws-a", "launch.last",
+    { v: 1, windshift_workspace_id: 7, default: [{ repository_id: "repo-1", base_branch: "main" }], by_type: { Bug: [{ repository_id: "repo-1", base_branch: "main" }] } },
+  ]);
+  assert.deepEqual(toasts.at(-1), ["success", "Created a task for WEB-12"]);
+  assert.deepEqual(navigations, ["/t/task-9"]);
+  assert.equal(dialogOf(host, root), undefined, "the dialog closes");
+
+  // The next launch preselects what was used.
+  await pickPreset(root, "plan");
+  assert.deepEqual(dialogOf(host, root).props.initialValues.repositories, [{ repository_id: "repo-1", base_branch: "main" }]);
+});
+
+test("the dialog can stay put, and a failed link still reports the created task", async () => {
+  const { host, toasts, navigations } = browseHost({ "task.link": () => { throw new Error("Windshift is down"); } }, { storage: memoryStorage() });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  await pickPreset(root, "implement");
+  await act(async () => dialogOf(host, root).props.onSuccess({ id: "task-9", repositories: [] }, "create", { autoFocus: false }));
+  await settle();
+  assert.deepEqual(toasts.at(-1), ["error", "Created the task, but linking it to WEB-12 failed: Windshift is down"]);
+  assert.deepEqual(navigations, [], "autoFocus false keeps the user on the list");
+});
+
+test("cancelling the dialog creates and links nothing", async () => {
+  const { host, calls } = browseHost({}, { storage: memoryStorage() });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  await pickPreset(root, "implement");
+  await act(async () => dialogOf(host, root).props.onOpenChange(false));
+  assert.equal(dialogOf(host, root), undefined);
+  assert.ok(!calls.some((c) => c.key === "task.link"));
+});
+
+test("without a loaded workflow the dialog does not open", async () => {
+  const { host, calls, toasts } = browseHost({}, { storage: memoryStorage(), taskContext: null });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  await pickPreset(root, "implement");
+  assert.equal(dialogOf(host, root), undefined);
+  assert.ok(!calls.some((c) => c.key === "items.draft"));
+  assert.equal(toasts.at(-1)[0], "error");
+  assert.match(toasts.at(-1)[1], /workflow/i);
+});
+
+test("a failed item read shows the error and opens no dialog", async () => {
+  const { host, toasts } = browseHost({ "items.draft": () => { throw new Error("that item is not in the configured Windshift workspace"); } }, { storage: memoryStorage() });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  await pickPreset(root, "implement");
+  assert.equal(dialogOf(host, root), undefined);
+  assert.deepEqual(toasts.at(-1), ["error", "that item is not in the configured Windshift workspace"]);
+});
+
+test("the menu offers the user's own presets", async () => {
+  const storage = memoryStorage({
+    "instance/user/task.presets": { v: 1, presets: [{ id: "review", label: "Review", hint: "Read it", icon: "eye", prompt_template: "Review {{key}}" }] },
+  });
+  const { host } = browseHost({}, { storage });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const menu = root.find((n) => n.props["data-menu"] === "Task");
+  assert.deepEqual(menu.findAll((n) => n.type === "button").map(textOf), ["Review"]);
+  await pickPreset(root, "review");
+  assert.match(dialogOf(host, root).props.initialValues.description, /^Review WEB-12\n\n/);
+});
+
+// ---------- Settings: Task presets ----------
+
+async function renderPresetSettings(storage) {
+  const env = fakeHost({
+    "settings.get": savedSettings,
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+  }, { storage });
+  const renderer = await render(React.createElement(bundle.makeSettingsPage(env.host), { workspaceId: "ws-a" }));
+  return { ...env, root: renderer.root };
+}
+
+const field = (root, label) => byLabel(root, label);
+const savedPresets = (storage) => storage.sets.filter((s) => s[2] === "task.presets").map((s) => s[3]);
+
+test("the settings page edits, reorders, adds and saves the user's presets", async () => {
+  const storage = memoryStorage();
+  const { root, toasts } = await renderPresetSettings(storage);
+  assert.ok(textOf(root).includes("Task presets"));
+  assert.equal(field(root, "Preset 1 name").props.value, "Implement");
+  assert.equal(field(root, "Preset 4 name").props.value, "Plan");
+
+  await act(async () => field(root, "Preset 1 name").props.onChange({ target: { value: "Build" } }));
+  await act(async () => field(root, "Preset 1 icon").props.onChange({ target: { value: "tool" } }));
+  await act(async () => byLabel(root, "Move Plan up").props.onClick());
+  await act(async () => byLabel(root, "Remove Investigate").props.onClick());
+  await act(async () => button(root, "Add preset").props.onClick());
+  await act(async () => field(root, "Preset 4 name").props.onChange({ target: { value: "Review" } }));
+  await act(async () => field(root, "Preset 4 prompt").props.onChange({ target: { value: "Review {{key}}" } }));
+  assert.equal(savedPresets(storage).length, 0, "nothing is saved before Save presets");
+
+  await act(async () => button(root, "Save presets").props.onClick());
+  await settle();
+  const [scope, scopeId] = storage.sets.at(-1);
+  assert.deepEqual([scope, scopeId], ["instance", "user"], "per user, for every workspace");
+  const record = savedPresets(storage).at(-1);
+  assert.equal(record.v, 1);
+  assert.deepEqual(record.presets.map((p) => p.label), ["Build", "Plan", "Fix bug", "Review"]);
+  assert.equal(record.presets[0].icon, "tool");
+  assert.equal(record.presets[3].prompt_template, "Review {{key}}");
+  assert.deepEqual(toasts.at(-1), ["success", "Task presets saved"]);
+});
+
+test("presets need a name and a prompt, and reset restores the defaults on save", async () => {
+  const storage = memoryStorage({
+    "instance/user/task.presets": { v: 1, presets: [{ id: "review", label: "Review", hint: "", icon: "eye", prompt_template: "Review {{key}}" }] },
+  });
+  const { root } = await renderPresetSettings(storage);
+  assert.equal(field(root, "Preset 1 name").props.value, "Review", "the stored presets load");
+
+  await act(async () => field(root, "Preset 1 prompt").props.onChange({ target: { value: "  " } }));
+  await act(async () => button(root, "Save presets").props.onClick());
+  await settle();
+  assert.equal(savedPresets(storage).length, 0);
+  assert.ok(textOf(root).includes("Each preset needs a name and a prompt."));
+
+  await act(async () => button(root, "Reset to defaults").props.onClick());
+  assert.equal(field(root, "Preset 1 name").props.value, "Implement");
+  await act(async () => button(root, "Save presets").props.onClick());
+  await settle();
+  assert.deepEqual(savedPresets(storage).at(-1), { v: 1, presets: bundle.DEFAULT_PRESETS });
+  assert.equal(byLabel(root, "Move Implement up").props.disabled, true, "the first preset cannot move up");
+  assert.equal(byLabel(root, "Move Plan down").props.disabled, true, "the last preset cannot move down");
+});
+
+test("a preset save that only reaches this browser says so", async () => {
+  const storage = { get: async () => undefined, set: async () => { throw new Error("offline"); } };
+  const { root, toasts } = await renderPresetSettings(storage);
+  await act(async () => button(root, "Save presets").props.onClick());
+  await settle();
+  assert.equal(toasts.at(-1)[0], "error");
+  assert.match(toasts.at(-1)[1], /this browser session/);
+});
+
+test("switching workspaces while an item draft loads opens no dialog", async () => {
+  let release;
+  const { host } = browseHost({ "items.draft": () => new Promise((r) => { release = () => r(DRAFT); }) }, { storage: memoryStorage() });
+  let active = "ws-a";
+  const listeners = [];
+  host.context.getActiveWorkspaceId = () => active;
+  host.context.subscribeActiveWorkspace = (fn) => { listeners.push(fn); return () => {}; };
+  host.context.getTaskCreationContext = (id) => ({ ...TASK_CONTEXT, workspaceId: id, workflowId: `wf-${id}` });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const item = root.find((n) => n.type === "li").find((n) => n.type === "button" && n.props["data-preset-id"] === "implement");
+  act(() => { item.props.onClick(); });
+  await settle();
+  active = "ws-b";
+  await act(async () => listeners.forEach((fn) => fn("ws-b")));
+  await settle();
+  await act(async () => release());
+  await settle();
+  assert.equal(dialogOf(host, root), undefined, "ws-a's draft must not open a dialog in ws-b with ws-a's workflow");
+});
+
+test("switching workspaces closes an open create-task dialog", async () => {
+  const { host } = browseHost({}, { storage: memoryStorage() });
+  let active = "ws-a";
+  const listeners = [];
+  host.context.getActiveWorkspaceId = () => active;
+  host.context.subscribeActiveWorkspace = (fn) => { listeners.push(fn); return () => {}; };
+  host.context.getTaskCreationContext = (id) => ({ ...TASK_CONTEXT, workspaceId: id });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  await pickPreset(root, "implement");
+  assert.ok(dialogOf(host, root));
+  active = "ws-b";
+  await act(async () => listeners.forEach((fn) => fn("ws-b")));
+  await settle();
+  assert.equal(dialogOf(host, root), undefined);
+});
+
+test("the preset editor waits for the stored presets, so early edits are not lost", async () => {
+  let release;
+  const storage = memoryStorage();
+  const get = storage.get;
+  storage.get = (...a) => (a[2] === "task.presets"
+    ? new Promise((r) => { release = () => r({ key: "task.presets", value: { v: 1, presets: [{ id: "x", label: "Stored", hint: "", icon: "eye", prompt_template: "p" }] }, updatedAt: "x" }); })
+    : get(...a));
+  const { root } = await renderPresetSettings(storage);
+  assert.equal(root.findAll((n) => n.props && n.props["aria-label"] === "Preset 1 name" && typeof n.type === "string").length, 0, "no editor before the presets load");
+  await act(async () => release());
+  await settle();
+  assert.equal(field(root, "Preset 1 name").props.value, "Stored");
 });

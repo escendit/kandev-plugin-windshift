@@ -46,7 +46,7 @@ func (p *windshiftPlugin) actions() map[string]actionFunc {
 		"windshift.statuses":      p.windshiftStatuses,
 		"windshift.time_projects": p.windshiftTimeProjects,
 		"items.list":              p.itemsList,
-		"items.import":            p.itemsImport,
+		"items.draft":             p.itemsDraft,
 		"items.facets":            p.itemsFacets,
 		"task.get":                p.taskGet,
 		"task.link":               p.taskLink,

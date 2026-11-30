@@ -42,7 +42,7 @@ changes status.
      both succeed. Reload: the token field is empty (never sent back).
    - Change the URL and save without a token: Kandev asks for the token again.
      Restore the URL and token.
-2. **Browse, import, link**
+2. **Browse, start a task, link**
    - The **Windshift** page has the Windshift icon and the dimmed subtitle
      "Tickets across your Windshift workspaces". The toolbar and the item
      rows use the full width of the content pane.
@@ -51,8 +51,9 @@ changes status.
    - Search for a full key (`WEB-12`), a key prefix (`WEB-1`), and title text:
      each finds the expected items.
    - **Windshift workspace**: *All workspaces* and another workspace list
-     their items with a workspace badge; their **Import** buttons are
-     disabled with a hint. The configured workspace's items still import.
+     their items with a workspace badge; their **+ Task** buttons are
+     disabled with a hint. The configured workspace's items still offer the
+     preset menu.
    - Combine **Assignee** (Me, Unassigned, Anyone and, with `users:read`, a
      person), **Type**, **Status** and **Priority** (several values each):
      the list matches Windshift. Without `users:read` the assignee filter
@@ -65,8 +66,21 @@ changes status.
      not). Another Kandev user in the same workspace keeps their own.
    - The task panel's Link list shows the same rows with search, assignee
      and sort only.
-   - Import item B: a Kandev task is created, linked, with a title of at most
-     60 characters.
+   - **+ Task ▾** on item B lists Implement, Investigate, Fix bug and Plan.
+     Pick **Fix bug**: Kandev's own create-task dialog opens with the title
+     `KEY: title` (at most 60 characters), the Fix bug prompt with the item's
+     description, and the `Windshift: [KEY](url)` link. Nothing is created yet.
+     Cancel it: no task exists.
+   - Pick a preset again, choose one or more repositories, a base branch, an
+     agent and an executor, and create the task: Kandev opens it, a toast says
+     "Created a task for KEY", and its Windshift panel shows item B linked.
+   - Open **+ Task** on another item of the same type: the repositories and
+     base branches chosen last time are preselected. Another Kandev user
+     does not get your choice.
+   - Under **Settings > Integrations > Windshift > Task presets**, rename a
+     preset, add one using `{{key}}` and `{{url}}`, reorder, and save. The
+     menu shows the new list in every workspace. **Reset to defaults** and
+     save restores the four defaults.
    - In another task, link item A from the task panel.
    - **Status colors**, in both the light and the dark theme: each item's
      status and priority badges have a dot and tint in the same color
