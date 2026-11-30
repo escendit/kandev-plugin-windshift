@@ -64,6 +64,21 @@ func TestItemsFacetsAcrossAllWorkspacesMergesByName(t *testing.T) {
 	assert.Equal(t, []string{"Open", "Done", "Triage"}, names(t, out["statuses"]))
 }
 
+func TestItemsFacetsSkipAFailingWorkspaceOnlyForAllWorkspaces(t *testing.T) {
+	routes := facetRoutes()
+	routes["GET /rest/api/v2/workspaces/8/item-types"] = reply(500, `{"error":{"code":"internal","message":"boom"}}`)
+	f := newActionFixture(t, routes)
+	f.configure(t, "ws-a")
+
+	status, out := f.invoke(t, "items.facets", "ws-a", "", map[string]any{"scope": "all"})
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, []string{"Bug", "Story"}, names(t, out["types"]), "workspace 8 is skipped")
+	assert.Equal(t, []string{"High", "Low"}, names(t, out["priorities"]), "nothing of workspace 8 leaks in")
+
+	status, out = f.invoke(t, "items.facets", "ws-a", "", map[string]any{"scope": "8"})
+	assert.NotEqual(t, 200, status, "one chosen workspace that fails is an error: %v", out)
+}
+
 func TestItemsFacetsWithoutUsersScope(t *testing.T) {
 	routes := facetRoutes()
 	routes["GET /rest/api/v2/workspaces/7/assignable-users"] = reply(403, `{"error":{"code":"forbidden","message":"missing scope users:read"}}`)

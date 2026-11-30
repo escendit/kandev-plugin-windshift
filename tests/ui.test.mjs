@@ -799,6 +799,22 @@ test("searching by key sends the key after a short pause", async () => {
   assert.ok(bundle.isKeyQuery("web-12") && bundle.isKeyQuery("WEB-") && !bundle.isKeyQuery("fix login"));
 });
 
+test("a slow, older list answer never replaces a newer one", async () => {
+  const pending = [];
+  const { host } = browseHost({
+    "items.list": (input) => new Promise((resolve) => pending.push({ input, resolve })),
+  });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  await act(async () => byLabel(root, "Assignee").props.onChange({ target: { value: "anyone" } }));
+  assert.equal(pending.length, 2);
+  const [older, newer] = pending;
+  await act(async () => newer.resolve({ items: [{ ...RICH_ITEM, id: 2, key: "WEB-2", title: "Newer" }], page: 1, total_pages: 1 }));
+  await act(async () => older.resolve({ items: [{ ...RICH_ITEM, id: 1, key: "WEB-1", title: "Older" }], page: 1, total_pages: 1 }));
+  await settle();
+  const titles = root.findAll((n) => n.type === "a").map(textOf);
+  assert.ok(titles.includes("Newer") && !titles.includes("Older"), titles.join(", "));
+});
+
 test("the assignee filter offers only Me, Unassigned and Anyone without users:read", async () => {
   const { host } = browseHost({ "items.facets": { ...FACETS, users: [], users_available: false, me: null } });
   const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
