@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0] - 2026-11-30
+
+### Changed
+
+- feat: replace Import with a + Task preset menu that opens Kandev's create-task dialog (#30) (750d0f8)
+
+
 ## [0.4.0] - 2026-11-30
 
 ### Changed
