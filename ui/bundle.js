@@ -7,7 +7,10 @@
 //     automation settings; the card and header show an "Enabled" badge.
 //   - Task panel "Windshift": link the task to an item, close it, book time.
 //   - Page /windshift: browse Windshift items (search, filters, sort, across
-//     workspaces) and import those of the configured workspace.
+//     workspaces). Items of the configured workspace get a "+ Task" preset
+//     menu that opens Kandev's own create-task dialog, prefilled, and links
+//     the created task.
+//   - Integrations > Windshift > Task presets: each user's own presets.
 // Every backend call goes through host.api.invokeAction, which Kandev
 // authenticates and scopes to the workspace or task.
 
@@ -1587,7 +1590,7 @@ window.registerKandevPlugin(PLUGIN_ID, {
     registry.registerIntegrationSettings({
       id: INTEGRATION_ID,
       label: "Windshift",
-      description: "Browse, link, close and book time on Windshift items.",
+      description: "Browse, start tasks from, link, close and book time on Windshift items.",
       icon,
       Component: makeSettingsPage(host, store),
       action: makeEnabledBadge(host, store),
