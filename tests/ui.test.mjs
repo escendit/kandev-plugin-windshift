@@ -593,3 +593,53 @@ test("the browse page shows one neutral line when Windshift is disabled", async 
   assert.equal(root.findAll((n) => n.props.role === "alert").length, 0);
   assert.ok(!calls.some((c) => c.key === "items.list"));
 });
+
+test("a failed enabled read is retried, so a backend that was still starting recovers", async () => {
+  let ready = false;
+  const { host, calls, published } = fakeHost({
+    "settings.enabled": () => {
+      if (!ready) throw Object.assign(new Error("plugin host is not ready"), { status: 503 });
+      return { enabled: true };
+    },
+    "items.list": { items: [], total: 0 },
+  });
+  const { panel, route } = initialize(host);
+  await settle();
+  assert.deepEqual(published, [["windshift", "ws-a", false]]);
+  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), false);
+  await settle();
+
+  ready = true;
+  panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }); // the host's next evaluation retries the read
+  await settle();
+  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), true, "the panel re-reads after a failure");
+  const root = (await render(React.createElement(route.Component))).root;
+  assert.ok(!textOf(root).includes("isn't enabled"));
+  assert.deepEqual(published.at(-1), ["windshift", "ws-a", true]);
+  assert.equal(calls.filter((c) => c.key === "settings.enabled").length, 3, "a successful read is not repeated");
+});
+
+test("a slow enabled read does not overwrite a toggle saved after it started", async () => {
+  let resolveRead;
+  const { host, published } = fakeHost(
+    {
+      "settings.enabled": () => new Promise((resolve) => (resolveRead = resolve)),
+      "settings.get": disabledSettings,
+      "settings.enable": (input) => ({ ...savedSettings, enabled: input.body.enabled }),
+      "windshift.statuses": { statuses: [] },
+      "windshift.time_projects": { time_projects: [] },
+    },
+    { enabledControl: true },
+  );
+  const { settings, panel } = initialize(host);
+  await settle();
+  const root = (await render(React.createElement(settings.Component, { workspaceId: "ws-a" }))).root;
+  const control = root.find((n) => n.type === FakeControlType(host));
+  await act(async () => control.props.persist(true));
+  await settle();
+
+  resolveRead({ enabled: false }); // answered before the toggle was saved
+  await settle();
+  assert.deepEqual(published.at(-1), ["windshift", "ws-a", true]);
+  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), true);
+});

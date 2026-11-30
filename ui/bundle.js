@@ -84,43 +84,61 @@ function errorMessage(err) {
 // makeEnabledStore caches whether Windshift is turned on for each workspace.
 // The backend holds the durable flag; every value that reaches the cache is
 // also published to the host (sidebar "Enabled" badge and "hide disabled
-// integrations"), which keeps it in memory only. A failed read counts as off.
+// integrations"), which keeps it in memory only. A failed read counts as off
+// until the next ensure retries it (e.g. the backend was still starting).
 export function makeEnabledStore(host) {
   const values = new Map();
   const pending = new Map();
+  const failed = new Set();
+  // versions counts authoritative writes (set) per workspace, so a read that
+  // started before one cannot overwrite it when it lands late.
+  const versions = new Map();
   const listeners = new Set();
 
   function get(workspaceId) {
     return values.get(workspaceId);
   }
 
-  function set(workspaceId, enabled) {
-    if (!workspaceId) return;
-    const value = enabled === true;
+  function publish(workspaceId, value) {
     if (values.get(workspaceId) === value) return;
     values.set(workspaceId, value);
     host.setIntegrationEnabled?.(INTEGRATION_ID, workspaceId, value);
     listeners.forEach((fn) => fn());
   }
 
+  function set(workspaceId, enabled) {
+    if (!workspaceId) return;
+    versions.set(workspaceId, (versions.get(workspaceId) || 0) + 1);
+    failed.delete(workspaceId);
+    publish(workspaceId, enabled === true);
+  }
+
   function refresh(workspaceId) {
     if (!workspaceId) return Promise.resolve(false);
     if (pending.has(workspaceId)) return pending.get(workspaceId);
+    const version = versions.get(workspaceId) || 0;
     const read = host.api
       .invokeAction("settings.enabled", { workspaceId })
-      .then((result) => !!result && result.enabled === true, () => false)
-      .then((value) => {
+      .then(
+        (result) => ({ ok: true, value: !!result && result.enabled === true }),
+        () => ({ ok: false, value: false }),
+      )
+      .then(({ ok, value }) => {
         pending.delete(workspaceId);
-        set(workspaceId, value);
+        if ((versions.get(workspaceId) || 0) !== version) return values.get(workspaceId) === true;
+        if (ok) failed.delete(workspaceId);
+        else failed.add(workspaceId);
+        publish(workspaceId, value);
         return value;
       });
     pending.set(workspaceId, read);
     return read;
   }
 
-  // ensure reads a workspace's flag once; later changes arrive through set.
+  // ensure reads a workspace's flag once, and again after a failed read;
+  // later changes arrive through set.
   function ensure(workspaceId) {
-    if (workspaceId && !values.has(workspaceId)) refresh(workspaceId);
+    if (workspaceId && (!values.has(workspaceId) || failed.has(workspaceId))) refresh(workspaceId);
   }
 
   function subscribe(fn) {
