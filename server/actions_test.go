@@ -724,3 +724,93 @@ func TestSafeAvatarURL(t *testing.T) {
 		assert.Equal(t, want, safeAvatarURL(base, raw), raw)
 	}
 }
+
+const scmLinksRoute = "GET /rest/api/v2/items/42/scm-links"
+
+func TestItemsDraftIncludesSanitizedSCMLinks(t *testing.T) {
+	f := newActionFixture(t, map[string]func(http.ResponseWriter){
+		scmLinksRoute: reply(200, `{"data":[
+			{"id":1,"item_id":42,"workspace_repository_id":3,"link_type":"branch","external_id":" feature/WEB-12-login ",
+			 "external_url":"https://github.com/acme/web/tree/feature/WEB-12-login","repository_name":"acme/web",
+			 "repository_url":"https://github.com/acme/web","provider_type":"github","author_name":"Ann",
+			 "created_at":"2026-11-30T10:00:00Z","updated_at":"2026-11-30T10:00:00Z"},
+			{"id":2,"item_id":42,"workspace_repository_id":3,"link_type":"pull_request","external_id":"17",
+			 "external_url":"https://user:pw@github.com/acme/web/pull/17?token=x#frag","title":"Fix login","state":"open",
+			 "repository_name":"acme/web","repository_url":"https://github.com/acme/web","provider_type":"github",
+			 "created_at":"2026-11-30T11:00:00Z","updated_at":"2026-12-01T09:00:00Z"},
+			{"id":3,"item_id":42,"workspace_repository_id":3,"link_type":"tag","external_id":"v1",
+			 "created_at":"2026-11-30T11:00:00Z","updated_at":"2026-12-01T09:30:00Z"},
+			{"id":4,"item_id":42,"workspace_repository_id":3,"link_type":"commit","external_id":"abc1234def",
+			 "external_url":"javascript:alert(1)","title":"`+strings.Repeat("t", 300)+`","repository_name":"acme/web",
+			 "repository_url":"ftp://github.com/acme/web","created_at":"2026-11-29T10:00:00Z","updated_at":"2026-11-29T10:00:00Z"}
+		]}`),
+	})
+	f.configure(t, "ws-a")
+	status, out := f.invoke(t, "items.draft", "ws-a", "", map[string]any{"item_id": 42})
+	require.Equal(t, 200, status, out)
+
+	links, ok := out["scm_links"].([]any)
+	require.True(t, ok, out)
+	require.Len(t, links, 3, "unknown link types are dropped")
+	pr := links[0].(map[string]any)
+	assert.Equal(t, map[string]any{
+		"link_type": "pull_request", "external_id": "17", "external_url": "https://github.com/acme/web/pull/17",
+		"title": "Fix login", "state": "open", "repository_name": "acme/web", "repository_url": "https://github.com/acme/web",
+		"provider_type": "github", "updated_at": "2026-12-01T09:00:00Z",
+	}, pr, "newest first; credentials, query and fragment are stripped; only allowlisted fields")
+	branch := links[1].(map[string]any)
+	assert.Equal(t, "branch", branch["link_type"])
+	assert.Equal(t, "feature/WEB-12-login", branch["external_id"])
+	assert.NotContains(t, branch, "author_name")
+	commit := links[2].(map[string]any)
+	assert.Equal(t, "", commit["external_url"], "non-http URLs are dropped")
+	assert.Equal(t, "", commit["repository_url"])
+	assert.Equal(t, maxSCMTitleRunes, utf8.RuneCountInString(commit["title"].(string)))
+}
+
+func TestItemsDraftCapsSCMLinks(t *testing.T) {
+	rows := make([]map[string]any, 0, maxSCMLinks+10)
+	for i := 0; i < maxSCMLinks+10; i++ {
+		rows = append(rows, map[string]any{"id": i + 1, "item_id": 42, "workspace_repository_id": 3, "link_type": "commit",
+			"external_id": "sha", "created_at": "2026-11-29T10:00:00Z",
+			"updated_at": time.Date(2026, 11, 1, 0, i, 0, 0, time.UTC).Format(time.RFC3339)})
+	}
+	f := newActionFixture(t, map[string]func(http.ResponseWriter){scmLinksRoute: reply(200, mustJSON(t, map[string]any{"data": rows}))})
+	f.configure(t, "ws-a")
+	status, out := f.invoke(t, "items.draft", "ws-a", "", map[string]any{"item_id": 42})
+	require.Equal(t, 200, status, out)
+	links := out["scm_links"].([]any)
+	require.Len(t, links, maxSCMLinks)
+	assert.Equal(t, rows[len(rows)-1]["updated_at"], links[0].(map[string]any)["updated_at"], "the newest links are kept")
+}
+
+func TestItemsDraftWithoutSCMLinksStillSucceeds(t *testing.T) {
+	for name, route := range map[string]func(http.ResponseWriter){
+		"older windshift": reply(404, `{"error":{"code":"not_found","message":"no route"}}`),
+		"server error":    reply(500, `{"error":{"code":"internal","message":"boom"}}`),
+		"malformed":       reply(200, `{"data":"nope"}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newActionFixture(t, map[string]func(http.ResponseWriter){scmLinksRoute: route})
+			f.configure(t, "ws-a")
+			status, out := f.invoke(t, "items.draft", "ws-a", "", map[string]any{"item_id": 42})
+			require.Equal(t, 200, status, out)
+			assert.Equal(t, "WEB-12", out["key"])
+			assert.Equal(t, []any{}, out["scm_links"])
+		})
+	}
+}
+
+func TestItemsDraftChecksTheWorkspaceBeforeReadingSCMLinks(t *testing.T) {
+	f := newActionFixture(t, map[string]func(http.ResponseWriter){scmLinksRoute: reply(200, `{"data":[]}`)})
+	body := settingsBody("crw_secret")
+	body["settings"].(map[string]any)["windshift_workspace_id"] = 8
+	status, out := f.invoke(t, "settings.save", "ws-a", "", body)
+	require.Equal(t, 200, status, out)
+
+	status, _ = f.invoke(t, "items.draft", "ws-a", "", map[string]any{"item_id": 42})
+	assert.Equal(t, 400, status)
+	for _, call := range *f.calls {
+		assert.NotEqual(t, "/rest/api/v2/items/42/scm-links", call.Path, "links of another workspace's item are never read")
+	}
+}

@@ -244,6 +244,9 @@ type itemDraft struct {
 	TypeName       string `json:"type_name"`
 	TaskTitle      string `json:"task_title"`
 	TitleShortened bool   `json:"title_shortened"`
+	// SCMLinks is the item's Development section. It is empty, never
+	// missing, when Windshift has none or cannot serve them.
+	SCMLinks []scmLinkView `json:"scm_links"`
 }
 
 // itemsDraft reads one item of the configured Windshift workspace for the
@@ -266,6 +269,7 @@ func (p *windshiftPlugin) itemsDraft(ctx context.Context, actx pluginsdk.Verifie
 		ItemID: link.ItemID, WorkspaceID: link.WindshiftWorkspaceID, Key: link.ItemKey, Title: strings.TrimSpace(link.ItemTitle), URL: link.ItemURL,
 		Description: strings.TrimSpace(item.Description), TypeName: item.TypeName,
 		TaskTitle: title, TitleShortened: shortened,
+		SCMLinks: p.itemSCMLinks(ctx, actx.WorkspaceID, link.ItemID),
 	}, nil
 }
 
