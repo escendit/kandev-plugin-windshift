@@ -1075,6 +1075,16 @@ test("dialog description lists the item's development links", () => {
   const lines = capped.description.split("\n").filter((l) => l.startsWith("- "));
   assert.equal(lines.length, 11);
   assert.equal(lines[10], "- … and 4 more");
+
+  const inherited = bundle.buildDialogValues(
+    { ...DRAFT, scm_links: [link("toString", "x"), link("constructor", "y"), link("pull_request", "2", { state: "constructor" }), link("pull_request", "1", { state: "open" })] },
+    { prompt_template: "x" }, [], { repositories: [] },
+  );
+  assert.equal(
+    inherited.description.split("\n").filter((l) => l.startsWith("- ")).join("\n"),
+    "- Pull request acme/web#1 (open)\n- Pull request acme/web#2 (constructor)",
+    "Object.prototype keys are neither link types nor pull request states",
+  );
 });
 
 test("the last repositories are remembered per Windshift workspace and item type", () => {

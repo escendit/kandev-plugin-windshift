@@ -404,9 +404,10 @@ function developmentLine(link) {
 // developmentSection lists an item's pull requests (open first), branches
 // and commits for the task description.
 export function developmentSection(links) {
-  const known = (Array.isArray(links) ? links : []).filter((l) => l && l.link_type in LINK_TYPE_ORDER && text(l.external_id));
+  const known = (Array.isArray(links) ? links : []).filter((l) => l && Object.hasOwn(LINK_TYPE_ORDER, l.link_type) && text(l.external_id));
   if (!known.length) return "";
-  const rank = (l) => (l.link_type === "pull_request" ? PULL_STATE_ORDER[text(l.state).toLowerCase()] ?? 3 : 0);
+  const stateRank = (state) => (Object.hasOwn(PULL_STATE_ORDER, state) ? PULL_STATE_ORDER[state] : 3);
+  const rank = (l) => (l.link_type === "pull_request" ? stateRank(text(l.state).toLowerCase()) : 0);
   const ordered = [...known].sort(
     (a, b) => LINK_TYPE_ORDER[a.link_type] - LINK_TYPE_ORDER[b.link_type] || rank(a) - rank(b) || linkTime(b) - linkTime(a),
   );
