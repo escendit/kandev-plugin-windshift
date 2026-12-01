@@ -51,7 +51,7 @@ jobs:
           }
 
       - name: Check out main and release tags
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           path: plugin
           ref: main
@@ -69,7 +69,7 @@ jobs:
 
       - name: Check out packaging tools
         if: ${{ !inputs.dry_run }}
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: kdlbs/kandev
           path: plugin/.build/kandev-tooling
@@ -229,7 +229,7 @@ jobs:
       contents: write
     steps:
       - name: Check out release commit
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           path: plugin
           ref: ${{ github.event_name == 'push' && github.ref || needs.prepare.outputs.tag }}
@@ -244,7 +244,7 @@ jobs:
           echo "ref=$tooling_ref" >> "$GITHUB_OUTPUT"
 
       - name: Check out packaging tools
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: kdlbs/kandev
           path: plugin/.build/kandev-tooling
