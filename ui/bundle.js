@@ -187,9 +187,10 @@ export const DEFAULT_PRESETS = [
   },
 ];
 
-const PLACEHOLDER = /\{\{\s*(key|title|url|description)\s*\}\}/g;
+const PLACEHOLDER = /\{\{\s*(key|title|url|description|development)\s*\}\}/g;
 
-// interpolateTemplate fills {{key}}, {{title}}, {{url}} and {{description}}.
+// interpolateTemplate fills {{key}}, {{title}}, {{url}}, {{description}} and
+// {{development}} (the item's linked pull requests, branches and commits).
 // Unknown placeholders are left as they are, like Kandev's presets do.
 export function interpolateTemplate(template, values) {
   return String(template || "").replace(PLACEHOLDER, (_m, name) => {
@@ -235,18 +236,215 @@ function repositoryRows(list) {
     .map((r) => ({ repository_id: r.repository_id, base_branch: typeof r.base_branch === "string" ? r.base_branch : "" }));
 }
 
+// ---------- SCM links (the item's Windshift Development section) ----------
+
+function text(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function linkTime(link) {
+  return Date.parse(link && link.updated_at) || 0;
+}
+
+const SCP_URL = /^[\w.-]+@([^:/\s]+):(?!\/)(\S+)$/;
+const REPO_URL_SCHEMES = new Set(["http:", "https:", "ssh:", "git:", "git+ssh:"]);
+
+// normalizeRepoURL reduces a clone or web URL of a repository to
+// "host/owner/name" in lower case, so https, ssh and scp-style remotes of
+// the same repository compare equal. It returns "" for anything else.
+export function normalizeRepoURL(raw) {
+  const value = text(raw);
+  if (!value) return "";
+  let host;
+  let path;
+  const scp = SCP_URL.exec(value);
+  if (scp) {
+    [, host, path] = scp;
+  } else {
+    let url;
+    try {
+      url = new URL(value);
+    } catch {
+      return "";
+    }
+    if (!REPO_URL_SCHEMES.has(url.protocol)) return "";
+    host = url.hostname;
+    path = url.pathname;
+  }
+  path = path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").replace(/\/+$/, "");
+  if (!host || !path.includes("/")) return "";
+  return `${host}/${path}`.toLowerCase();
+}
+
+function normalizeHost(raw) {
+  const value = text(raw);
+  if (!value) return "";
+  try {
+    return new URL(value.includes("://") ? value : `https://${value}`).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+// repositoryKeys lists the identities a Kandev repository is known by: its
+// remote URL and its provider host, owner and name.
+function repositoryKeys(repo) {
+  const keys = new Set();
+  const remote = normalizeRepoURL(repo && repo.remote_url);
+  if (remote) keys.add(remote);
+  const owner = text(repo && repo.provider_owner).replace(/^\/+|\/+$/g, "");
+  const name = text(repo && repo.provider_name).replace(/^\/+|\/+$/g, "");
+  if (owner && name) {
+    const provider = text(repo.provider).toLowerCase();
+    const host = normalizeHost(repo.provider_host) || (provider === "" || provider === "github" ? "github.com" : "");
+    if (host) keys.add(`${host}/${owner}/${name}`.toLowerCase());
+  }
+  return keys;
+}
+
+// linkRepoKey identifies the repository of a Windshift SCM link.
+function linkRepoKey(link) {
+  const fromURL = normalizeRepoURL(link.repository_url);
+  if (fromURL) return fromURL;
+  const host = normalizeHost(link.external_url);
+  const name = text(link.repository_name).replace(/^\/+|\/+$/g, "");
+  return host && name.includes("/") ? `${host}/${name}`.toLowerCase() : "";
+}
+
+// groupBranch applies the open-PR-aware rule: the most recently updated
+// linked branch, unless the repository's pull requests are all finished
+// (merged or closed, none open). Pull request links carry no head branch.
+function groupBranch(links) {
+  const pulls = links.filter((l) => l.link_type === "pull_request");
+  const open = pulls.some((l) => text(l.state).toLowerCase() === "open");
+  const finished = pulls.some((l) => ["merged", "closed"].includes(text(l.state).toLowerCase()));
+  if (finished && !open) return "";
+  const branch = links.find((l) => l.link_type === "branch" && text(l.external_id));
+  return branch ? text(branch.external_id) : "";
+}
+
+// scmGroups groups links by repository, most recently active first.
+function scmGroups(links) {
+  const sorted = (Array.isArray(links) ? links : []).filter((l) => l && typeof l === "object").sort((a, b) => linkTime(b) - linkTime(a));
+  const groups = new Map();
+  for (const link of sorted) {
+    const key = linkRepoKey(link);
+    if (!key) continue;
+    if (!groups.has(key)) groups.set(key, { key, url: "", links: [] });
+    const group = groups.get(key);
+    group.links.push(link);
+    if (!group.url && /^https?:\/\//i.test(text(link.repository_url))) group.url = text(link.repository_url);
+  }
+  return [...groups.values()].map((g) => ({ ...g, branch: groupBranch(g.links) }));
+}
+
+// matchRepository finds the workspace repository for a link group. Like
+// Kandev's own launchers, a provider-backed repository beats a local clone.
+function matchRepository(repositories, key, used) {
+  let best = null;
+  let bestRank = Infinity;
+  for (const repo of repositories) {
+    if (!repo || !repo.id || used.has(repo.id) || !repositoryKeys(repo).has(key)) continue;
+    const rank = (repo.source_type || "local") === "local" ? 1 : 0;
+    if (rank < bestRank) {
+      best = repo;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
+// scmPrefill turns an item's SCM links into create-dialog repositories: a
+// row per linked workspace repository, or, when none is in the workspace,
+// the most recently active repository as a remote URL (the dialog seeds
+// only one, and remote mode replaces workspace rows).
+export function scmPrefill(links, repositories) {
+  const repos = Array.isArray(repositories) ? repositories : [];
+  const rows = [];
+  const used = new Set();
+  const unmatched = [];
+  for (const group of scmGroups(links)) {
+    const repo = matchRepository(repos, group.key, used);
+    if (!repo) {
+      unmatched.push(group);
+      continue;
+    }
+    used.add(repo.id);
+    rows.push({ repository_id: repo.id, base_branch: group.branch });
+  }
+  if (rows.length) return { rows, checkoutBranch: rows[0].base_branch || undefined, remoteUrl: undefined };
+  const remote = unmatched.find((g) => g.url);
+  if (remote) return { rows, checkoutBranch: remote.branch || undefined, remoteUrl: remote.url };
+  return { rows, checkoutBranch: undefined, remoteUrl: undefined };
+}
+
+const MAX_DEVELOPMENT_LINES = 10;
+const PULL_STATE_ORDER = { open: 0, merged: 1, closed: 2 };
+const LINK_TYPE_ORDER = { pull_request: 0, branch: 1, commit: 2 };
+
+function developmentLine(link) {
+  const repo = text(link.repository_name);
+  const id = text(link.external_id);
+  const title = text(link.title).split("\n")[0].trim();
+  const url = text(link.external_url);
+  let line;
+  if (link.link_type === "pull_request") {
+    const state = text(link.state).toLowerCase();
+    line = `Pull request ${repo}#${id}${state ? ` (${state})` : ""}`;
+  } else if (link.link_type === "branch") {
+    line = `Branch ${id}${repo ? ` (${repo})` : ""}`;
+  } else {
+    line = `Commit ${id.slice(0, 7)}${repo ? ` (${repo})` : ""}`;
+  }
+  if (title && link.link_type !== "branch") line += `: ${title}`;
+  if (url) line += `: ${url}`;
+  return `- ${line}`;
+}
+
+// developmentSection lists an item's pull requests (open first), branches
+// and commits for the task description.
+export function developmentSection(links) {
+  const known = (Array.isArray(links) ? links : []).filter((l) => l && l.link_type in LINK_TYPE_ORDER && text(l.external_id));
+  if (!known.length) return "";
+  const rank = (l) => (l.link_type === "pull_request" ? PULL_STATE_ORDER[text(l.state).toLowerCase()] ?? 3 : 0);
+  const ordered = [...known].sort(
+    (a, b) => LINK_TYPE_ORDER[a.link_type] - LINK_TYPE_ORDER[b.link_type] || rank(a) - rank(b) || linkTime(b) - linkTime(a),
+  );
+  const lines = ordered.slice(0, MAX_DEVELOPMENT_LINES).map(developmentLine);
+  if (ordered.length > MAX_DEVELOPMENT_LINES) lines.push(`- … and ${ordered.length - MAX_DEVELOPMENT_LINES} more`);
+  return `Development:\n${lines.join("\n")}`;
+}
+
 // buildDialogValues prefills TaskCreateDialog for an item and a preset.
-// Remembered repositories that the workspace no longer has are dropped.
+// Repositories come from the item's SCM links first, then from the choices
+// remembered for its type (dropping ones the workspace no longer has), else
+// none. All of them stay editable in the dialog.
 export function buildDialogValues(draft, preset, remembered, context) {
   const template = (preset && preset.prompt_template) || "";
+  const development = developmentSection(draft.scm_links);
   const parts = [];
   // Kandev limits the title; keep the whole item title in the task.
   if (draft.title_shortened && !/\{\{\s*title\s*\}\}/.test(template)) parts.push(draft.title);
-  parts.push(interpolateTemplate(template, draft).trim());
+  parts.push(interpolateTemplate(template, { ...draft, development }).trim());
+  if (!/\{\{\s*development\s*\}\}/.test(template)) parts.push(development);
   parts.push(`Windshift: [${draft.key}](${draft.url})`);
-  const known = new Set(((context && context.repositories) || []).map((r) => r.id));
-  const repositories = repositoryRows(remembered).filter((r) => known.has(r.repository_id));
+  const workspaceRepositories = (context && context.repositories) || [];
+  const known = new Set(workspaceRepositories.map((r) => r.id));
+  const rememberedRows = repositoryRows(remembered).filter((r) => known.has(r.repository_id));
   const values = { title: draft.task_title, description: parts.filter(Boolean).join("\n\n") };
+  const scm = scmPrefill(draft.scm_links, workspaceRepositories);
+  if (!scm.rows.length && scm.remoteUrl) {
+    values.remoteUrl = scm.remoteUrl;
+    if (scm.checkoutBranch) values.checkoutBranch = scm.checkoutBranch;
+    return values;
+  }
+  let repositories = rememberedRows;
+  if (scm.rows.length) {
+    // A linked repository without a usable branch keeps its remembered one.
+    const rememberedBranch = new Map(rememberedRows.map((r) => [r.repository_id, r.base_branch]));
+    repositories = scm.rows.map((r) => ({ ...r, base_branch: r.base_branch || rememberedBranch.get(r.repository_id) || "" }));
+    if (scm.checkoutBranch) values.checkoutBranch = scm.checkoutBranch;
+  }
   if (repositories.length) {
     values.repositories = repositories;
     // Hosts that predate multi-repository prefill read the first one.
@@ -804,7 +1002,7 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
       "div",
       { className: "grid gap-4" },
       h("p", { className: "text-muted-foreground text-xs" },
-        "Placeholders: {{key}}, {{title}}, {{url}} and {{description}}. The Windshift link is always added below the prompt."),
+        "Placeholders: {{key}}, {{title}}, {{url}}, {{description}} and {{development}} (linked pull requests, branches and commits; added below the prompt when not used). The Windshift link is always added below the prompt."),
       draft.map((preset, index) => {
         const n = index + 1;
         const name = preset.label || `preset ${n}`;

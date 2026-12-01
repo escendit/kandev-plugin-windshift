@@ -960,6 +960,123 @@ test("a shortened title is kept whole in the prompt unless the template already 
   assert.equal(withTitle.description, "Do A very long title\n\nWindshift: [WEB-12](https://w/42)");
 });
 
+test("repository URLs normalise across https, ssh, scp, .git, ports, credentials and case", () => {
+  const n = bundle.normalizeRepoURL;
+  assert.equal(n("https://github.com/Acme/Web"), "github.com/acme/web");
+  assert.equal(n("https://github.com/acme/web.git/"), "github.com/acme/web");
+  assert.equal(n("http://user:pw@GitHub.com:443/acme/web"), "github.com/acme/web");
+  assert.equal(n("ssh://git@github.com:22/acme/web.git"), "github.com/acme/web");
+  assert.equal(n("git@github.com:acme/web.git"), "github.com/acme/web");
+  assert.equal(n("git@gitlab.example.com:group/sub/web.git"), "gitlab.example.com/group/sub/web", "GitLab subgroups keep their path");
+  assert.equal(n(" https://gitlab.example.com/group/sub/web "), "gitlab.example.com/group/sub/web");
+  for (const bad of ["", null, undefined, "web", "/home/me/web", "file:///home/me/web", "https://github.com", "javascript:alert(1)"]) {
+    assert.equal(n(bad), "", String(bad));
+  }
+});
+
+const WEB = { id: "r-web", provider: "github", provider_owner: "acme", provider_name: "web", source_type: "local" };
+const API = { id: "r-api", provider: "gitlab", remote_url: "git@gitlab.example.com:acme/api.git" };
+const link = (type, id, extra = {}) => ({
+  link_type: type, external_id: id, repository_name: "acme/web", repository_url: "https://github.com/acme/web",
+  provider_type: "github", updated_at: "2026-12-01T10:00:00Z", ...extra,
+});
+const apiLink = (type, id, extra = {}) =>
+  link(type, id, { repository_name: "acme/api", repository_url: "https://gitlab.example.com/acme/api", provider_type: "gitlab", ...extra });
+
+test("SCM prefill matches workspace repositories by provider fields or remote URL", () => {
+  const p = bundle.scmPrefill([link("branch", "feature/WEB-12"), apiLink("branch", "WEB-12-api", { updated_at: "2026-12-01T11:00:00Z" })], [WEB, API, { id: "r-other", remote_url: "https://github.com/acme/other" }]);
+  assert.deepEqual(p.rows, [
+    { repository_id: "r-api", base_branch: "WEB-12-api" },
+    { repository_id: "r-web", base_branch: "feature/WEB-12" },
+  ], "several repositories, most recently active first");
+  assert.equal(p.checkoutBranch, "WEB-12-api");
+  assert.equal(p.remoteUrl, undefined);
+
+  const hosted = { id: "r-hosted", provider: "github", provider_owner: "acme", provider_name: "web", source_type: "remote" };
+  assert.deepEqual(bundle.scmPrefill([link("branch", "b")], [WEB, hosted]).rows, [{ repository_id: "r-hosted", base_branch: "b" }], "a non-local repository wins, as in Kandev's launcher");
+  const ghe = { id: "r-ghe", provider: "github", provider_host: "https://ghe.example.com", provider_owner: "acme", provider_name: "web" };
+  assert.deepEqual(bundle.scmPrefill([link("branch", "b")], [ghe]).rows, [], "same owner and name on another host does not match");
+  assert.deepEqual(bundle.scmPrefill([link("branch", "b", { repository_url: "https://ghe.example.com/acme/web" })], [ghe]).rows, [{ repository_id: "r-ghe", base_branch: "b" }]);
+});
+
+test("SCM prefill picks the branch with the open-PR-aware rule", () => {
+  const repos = [WEB];
+  const branch = (links) => bundle.scmPrefill(links, repos).rows[0].base_branch;
+  assert.equal(branch([link("branch", "old", { updated_at: "2026-11-01T00:00:00Z" }), link("branch", "new")]), "new", "no pull requests: newest linked branch");
+  assert.equal(branch([link("branch", "b"), link("pull_request", "17", { state: "merged" }), link("pull_request", "18", { state: "open" })]), "b", "an open pull request keeps the branch");
+  assert.equal(branch([link("branch", "b"), link("pull_request", "17", { state: "merged" }), link("pull_request", "16", { state: "closed" })]), "", "only finished pull requests: no branch");
+  assert.equal(branch([link("pull_request", "17", { state: "open" }), link("commit", "abc")]), "", "pull requests never supply a branch");
+  const p = bundle.scmPrefill([link("pull_request", "17", { state: "merged" })], repos);
+  assert.deepEqual(p.rows, [{ repository_id: "r-web", base_branch: "" }], "the repository is still preselected");
+  assert.equal(p.checkoutBranch, undefined);
+});
+
+test("SCM prefill falls back to one remote URL when no workspace repository matches", () => {
+  const p = bundle.scmPrefill([link("branch", "feature/WEB-12", { updated_at: "2026-11-30T00:00:00Z" }), apiLink("branch", "api-branch")], []);
+  assert.deepEqual(p.rows, []);
+  assert.equal(p.remoteUrl, "https://gitlab.example.com/acme/api", "the most recently active repository");
+  assert.equal(p.checkoutBranch, "api-branch");
+  const none = bundle.scmPrefill([], [WEB]);
+  assert.deepEqual(none, { rows: [], checkoutBranch: undefined, remoteUrl: undefined });
+  assert.deepEqual(bundle.scmPrefill(undefined, undefined), none);
+  assert.deepEqual(bundle.scmPrefill([link("branch", "b", { repository_url: "" , repository_name: "" })], []), none, "links without a repository are ignored");
+});
+
+test("dialog values: SCM links come before remembered repositories", () => {
+  const preset = { prompt_template: "Do {{key}}" };
+  const context = { repositories: [WEB, API, { id: "r3" }] };
+  const remembered = [{ repository_id: "r3", base_branch: "main" }, { repository_id: "r-api", base_branch: "develop" }];
+  const draft = { ...DRAFT, scm_links: [link("branch", "feature/WEB-12"), apiLink("commit", "abc1234", { updated_at: "2026-11-01T00:00:00Z" })] };
+  const values = bundle.buildDialogValues(draft, preset, remembered, context);
+  assert.deepEqual(values.repositories, [
+    { repository_id: "r-web", base_branch: "feature/WEB-12" },
+    { repository_id: "r-api", base_branch: "develop" },
+  ], "a matched repository without a linked branch keeps its remembered branch");
+  assert.equal(values.repositoryId, "r-web");
+  assert.equal(values.branch, "feature/WEB-12");
+  assert.equal(values.checkoutBranch, "feature/WEB-12");
+  assert.equal(values.remoteUrl, undefined);
+
+  const unmatched = bundle.buildDialogValues({ ...DRAFT, scm_links: [link("branch", "b")] }, preset, remembered, { repositories: [{ id: "r3" }] });
+  assert.equal(unmatched.remoteUrl, "https://github.com/acme/web");
+  assert.equal(unmatched.checkoutBranch, "b");
+  assert.equal(unmatched.repositories, undefined, "remote mode replaces workspace rows");
+
+  const noLinks = bundle.buildDialogValues({ ...DRAFT, scm_links: [] }, preset, remembered, context);
+  assert.deepEqual(noLinks.repositories, remembered, "no links: remembered choices");
+  assert.equal(noLinks.checkoutBranch, undefined);
+});
+
+test("dialog description lists the item's development links", () => {
+  const links = [
+    link("commit", "abc1234def5678", { title: "Fix the login\n\nLonger body", external_url: "https://github.com/acme/web/commit/abc1234def5678", updated_at: "2026-12-01T12:00:00Z" }),
+    link("branch", "feature/WEB-12"),
+    link("pull_request", "16", { state: "closed", title: "First try", external_url: "https://github.com/acme/web/pull/16" }),
+    link("pull_request", "17", { state: "open", title: "Fix login", external_url: "https://github.com/acme/web/pull/17", updated_at: "2026-11-01T00:00:00Z" }),
+  ];
+  const values = bundle.buildDialogValues({ ...DRAFT, scm_links: links }, { prompt_template: "Do {{key}}" }, [], { repositories: [] });
+  assert.equal(values.description, [
+    "Do WEB-12",
+    "Development:\n" +
+      "- Pull request acme/web#17 (open): Fix login: https://github.com/acme/web/pull/17\n" +
+      "- Pull request acme/web#16 (closed): First try: https://github.com/acme/web/pull/16\n" +
+      "- Branch feature/WEB-12 (acme/web)\n" +
+      "- Commit abc1234 (acme/web): Fix the login: https://github.com/acme/web/commit/abc1234def5678",
+    "Windshift: [WEB-12](https://w/42)",
+  ].join("\n\n"));
+
+  const placed = bundle.buildDialogValues({ ...DRAFT, scm_links: [link("branch", "b")] }, { prompt_template: "Links:\n{{development}}\n\nDo {{key}}" }, [], { repositories: [] });
+  assert.equal(placed.description, "Links:\nDevelopment:\n- Branch b (acme/web)\n\nDo WEB-12\n\nWindshift: [WEB-12](https://w/42)", "{{development}} places the section");
+  const empty = bundle.buildDialogValues({ ...DRAFT, scm_links: [] }, { prompt_template: "A{{development}}B" }, [], { repositories: [] });
+  assert.equal(empty.description, "AB\n\nWindshift: [WEB-12](https://w/42)");
+
+  const many = Array.from({ length: 14 }, (_, i) => link("commit", `sha${i}xxxxxx`, { title: `c${i}`, external_url: "" }));
+  const capped = bundle.buildDialogValues({ ...DRAFT, scm_links: many }, { prompt_template: "x" }, [], { repositories: [] });
+  const lines = capped.description.split("\n").filter((l) => l.startsWith("- "));
+  assert.equal(lines.length, 11);
+  assert.equal(lines[10], "- … and 4 more");
+});
+
 test("the last repositories are remembered per Windshift workspace and item type", () => {
   const task = { id: "t1", repositories: [{ repository_id: "r1", base_branch: "main", checkout_branch: "x" }, { repository_id: "r2" }] };
   let record = bundle.rememberLaunch(null, 7, "Bug", task);
@@ -1053,6 +1170,25 @@ test("confirming the dialog links the task, remembers the repositories and opens
   // The next launch preselects what was used.
   await pickPreset(root, "plan");
   assert.deepEqual(dialogOf(host, root).props.initialValues.repositories, [{ repository_id: "repo-1", base_branch: "main" }]);
+});
+
+test("the dialog preselects the item's linked repository and branch over remembered ones", async () => {
+  const storage = memoryStorage({
+    "workspace/ws-a/launch.last": { v: 1, windshift_workspace_id: 7, default: [{ repository_id: "repo-2", base_branch: "dev" }], by_type: {} },
+  });
+  const taskContext = { ...TASK_CONTEXT, repositories: [{ id: "repo-1", name: "web", remote_url: "git@github.com:acme/web.git" }, { id: "repo-2", name: "api" }] };
+  const draft = { ...DRAFT, scm_links: [
+    { link_type: "branch", external_id: "feature/WEB-12", repository_name: "acme/web", repository_url: "https://github.com/acme/web", updated_at: "2026-12-01T10:00:00Z" },
+    { link_type: "pull_request", external_id: "17", state: "open", title: "Fix login", external_url: "https://github.com/acme/web/pull/17",
+      repository_name: "acme/web", repository_url: "https://github.com/acme/web", updated_at: "2026-12-01T09:00:00Z" },
+  ] };
+  const { host } = browseHost({ "items.draft": draft }, { storage, taskContext });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  await pickPreset(root, "implement");
+  const values = dialogOf(host, root).props.initialValues;
+  assert.deepEqual(values.repositories, [{ repository_id: "repo-1", base_branch: "feature/WEB-12" }]);
+  assert.equal(values.checkoutBranch, "feature/WEB-12");
+  assert.match(values.description, /Development:\n- Pull request acme\/web#17 \(open\): Fix login: https:\/\/github.com\/acme\/web\/pull\/17\n- Branch feature\/WEB-12 \(acme\/web\)\n\nWindshift:/);
 });
 
 test("the dialog can stay put, and a failed link still reports the created task", async () => {
