@@ -12,6 +12,9 @@ closing or booking. Record the result in the table at the end.
   - **item A**: has its own time project;
   - **item B**: inherits its time project (no `time_project_id` of its own);
   - a workflow where the open status can move to a Done-type status.
+  - for step 2's SCM check (Windshift newer than 0.9.6): **item C** with a
+    linked branch and an open pull request in a repository that is added to
+    the Kandev workspace.
 - A Kandev build, with the plugin installed from
   `make verify-package-host` output via **Settings > Plugins**.
 - No default time project set in the plugin settings, unless a step says so.
@@ -77,6 +80,13 @@ changes status.
    - Open **+ Task** on another item of the same type: the repositories and
      base branches chosen last time are preselected. Another Kandev user
      does not get your choice.
+   - **SCM prefill** (item C): **+ Task** preselects the linked repository
+     with the linked branch, whatever was remembered. The prompt lists the
+     open pull request and the branch under **Development:**. Create the
+     task: it starts on top of that branch. Merge or close the pull request
+     in the provider and wait for Windshift to sync it: the repository is
+     still preselected, but not the branch. With Windshift 0.9.6 or older,
+     the dialog opens as before, with the remembered repositories.
    - Under **Settings > Integrations > Windshift > Task presets**, rename a
      preset, add one using `{{key}}` and `{{url}}`, reorder, and save. The
      menu shows the new list in every workspace. **Reset to defaults** and
