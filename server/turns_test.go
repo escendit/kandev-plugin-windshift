@@ -130,3 +130,126 @@ func TestUnbookedTurnIntervalsReturnsHostErrors(t *testing.T) {
 	_, _, err := f.service.unbookedTurnIntervals(context.Background(), tc, time.Time{})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 }
+
+func TestCompletionBooksAgentTurns(t *testing.T) {
+	f, _ := turnsFixture(t)
+	ctx := context.Background()
+	settings, _, _ := f.service.Store.LoadSettings(ctx, "ws-a")
+	settings.AutoClose = false
+	settings.RoundingEnabled = false
+	require.NoError(t, f.service.Store.SaveSettings(ctx, "ws-a", settings))
+
+	require.NoError(t, f.service.HandleEvent(ctx, completedEvent("evt-1")))
+	worklogs := f.stub.bodies("/rest/api/v2/time/worklogs")
+	require.Len(t, worklogs, 1)
+	assert.Equal(t, float64(35), worklogs[0]["duration_minutes"], "10 + 20 + 5 minutes of turns, not the 4-hour session")
+	assert.Equal(t, "08:00", worklogs[0]["start_time"])
+
+	ledger, _ := f.service.Store.Ledger(ctx, "task-1")
+	assert.Equal(t, []string{"t1", "t2", "t3"}, ledger.BookedTurns)
+	assert.Equal(t, []string{"s1", "s2"}, ledger.TurnSessions)
+	assert.Empty(t, ledger.BookedSessions)
+
+	require.NoError(t, f.service.HandleEvent(ctx, completedEvent("evt-1")), "duplicate delivery")
+	assert.Len(t, f.stub.bodies("/rest/api/v2/time/worklogs"), 1)
+
+	end := "2026-11-29T09:45:00Z"
+	f.host.turnSupport.turns[3].CompletedAt = &end
+	tc, err := f.service.load(ctx, "ws-a", "task-1")
+	require.NoError(t, err)
+	result, err := f.service.bookTime(ctx, tc, time.Time{}, "manual-book")
+	require.NoError(t, err)
+	assert.Equal(t, 15, result.Minutes, "only the turn that has since finished")
+	assert.Equal(t, TimeSourceTurns, result.Source)
+	assert.Empty(t, result.Warning)
+}
+
+func TestBookingFallsBackToSessionsWhenTurnsAreUnavailable(t *testing.T) {
+	cases := map[string]struct {
+		mutate func(*turnSupport)
+		reason string
+	}{
+		"older Kandev":   {func(ts *turnSupport) { *ts = turnSupport{} }, "Kandev 0.106.0"},
+		"not granted":    {func(ts *turnSupport) { ts.authorized = false }, sessionTurnsGrant},
+		"grant revoked":  {func(ts *turnSupport) { ts.listErr = status.Error(codes.PermissionDenied, "revoked") }, "revoked"},
+		"method missing": {func(ts *turnSupport) { ts.listErr = status.Error(codes.Unimplemented, "unknown method") }, "unknown method"},
+		"source down":    {func(ts *turnSupport) { ts.listErr = status.Error(codes.Unavailable, "timing source unavailable") }, "timing source unavailable"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, _ := turnsFixture(t)
+			tc.mutate(&f.host.turnSupport)
+			ctx := context.Background()
+			task, err := f.service.load(ctx, "ws-a", "task-1")
+			require.NoError(t, err)
+
+			result, err := f.service.bookTime(ctx, task, time.Time{}, "manual-book")
+			require.NoError(t, err, "unavailable turns never block booking")
+			assert.Equal(t, TimeSourceSessions, result.Source)
+			assert.Contains(t, result.Warning, tc.reason)
+			assert.Equal(t, 240, result.Minutes, "the ended 4-hour session")
+
+			ledger, _ := f.service.Store.Ledger(ctx, "task-1")
+			assert.Equal(t, []string{"s1"}, ledger.BookedSessions)
+			assert.Empty(t, ledger.BookedTurns)
+		})
+	}
+}
+
+func TestCompletionRetriesOtherTurnReadErrors(t *testing.T) {
+	f, _ := turnsFixture(t)
+	f.host.turnSupport.listErr = status.Error(codes.Internal, "database is locked")
+	err := f.service.HandleEvent(context.Background(), completedEvent("evt-1"))
+	require.Error(t, err, "a transient failure asks Kandev to redeliver")
+	assert.Contains(t, err.Error(), "database is locked")
+	assert.Empty(t, f.stub.bodies("/rest/api/v2/time/worklogs"))
+}
+
+func TestSessionsModeSkipsSessionsWithBookedTurns(t *testing.T) {
+	f, tc := turnsFixture(t)
+	ctx := context.Background()
+	_, err := f.service.bookTime(ctx, tc, time.Time{}, "manual-book")
+	require.NoError(t, err)
+
+	settings, _, _ := f.service.Store.LoadSettings(ctx, "ws-a")
+	settings.TimeSource = TimeSourceSessions
+	require.NoError(t, f.service.Store.SaveSettings(ctx, "ws-a", settings))
+	f.host.sessions = append(f.host.sessions, session("s3", "task-1", "2026-11-29T13:00:00Z", "2026-11-29T13:10:00Z"))
+
+	tc, err = f.service.load(ctx, "ws-a", "task-1")
+	require.NoError(t, err)
+	result, err := f.service.bookTime(ctx, tc, time.Time{}, "manual-book")
+	require.NoError(t, err)
+	assert.Equal(t, TimeSourceSessions, result.Source)
+	assert.Equal(t, 30, result.Minutes, "only the new session; s1 and s2 had turns booked")
+}
+
+func TestTurnBookingRetryDoesNotDuplicateWorklogs(t *testing.T) {
+	f, _ := turnsFixture(t)
+	ctx := context.Background()
+	f.host.turnSupport.turns = []fakeTurn{
+		turn("t1", "task-1", "s1", "2026-11-28T23:00:00Z", "2026-11-28T23:30:00Z"),
+		turn("t2", "task-1", "s1", "2026-11-29T01:00:00Z", "2026-11-29T01:20:00Z"),
+	}
+	f.stub.failWorklogsFrom = 2
+
+	tc, err := f.service.load(ctx, "ws-a", "task-1")
+	require.NoError(t, err)
+	_, err = f.service.bookTime(ctx, tc, time.Time{}, "manual-book")
+	require.Error(t, err, "the second day's worklog fails")
+
+	f.stub.failWorklogsFrom = 0
+	tc, err = f.service.load(ctx, "ws-a", "task-1")
+	require.NoError(t, err)
+	_, err = f.service.bookTime(ctx, tc, time.Time{}, "manual-book")
+	require.NoError(t, err)
+
+	var dates []any
+	for _, b := range f.stub.bodies("/rest/api/v2/time/worklogs") {
+		dates = append(dates, b["date"])
+	}
+	assert.Equal(t, []any{"2026-11-28", "2026-11-29", "2026-11-29"}, dates, "the retry only repeats the failed day")
+	ledger, _ := f.service.Store.Ledger(ctx, "task-1")
+	assert.Equal(t, []string{"t1", "t2"}, ledger.BookedTurns)
+	assert.Len(t, ledger.WorklogIDs, 2)
+}

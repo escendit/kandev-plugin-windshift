@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/kdlbs/kandev/pluginsdk"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -263,33 +265,43 @@ func isDoneStatus(o Transition) bool {
 type BookResult struct {
 	Minutes int            `json:"minutes"`
 	Entries []WorklogEntry `json:"entries"`
+	// Source is the time source the booking used, and Warning explains why
+	// it differs from the configured one.
+	Source  TimeSource `json:"source,omitempty"`
+	Warning string     `json:"warning,omitempty"`
 }
 
-// bookTime books not-yet-booked session time, rounded per task and split
-// into per-day worklogs. Sessions without an end are booked up to openEnd;
-// when openEnd is zero they are skipped and booked once they have ended.
+// bookTime books not-yet-booked agent time, rounded per task and split into
+// per-day worklogs. Time comes from agent turns or sessions as the workspace
+// settings choose; see unbookedWork. Work still running is booked up to
+// openEnd; when openEnd is zero it is skipped and booked once it has ended.
 //
-// Step keys combine stepPrefix with the set of sessions being booked, so a
-// retry after a partial failure skips worklogs that were already created.
+// Step keys combine stepPrefix with the set of sessions or turns being
+// booked, so a retry after a partial failure skips worklogs that were
+// already created.
 func (s *CompletionService) bookTime(ctx context.Context, tc *taskContext, openEnd time.Time, stepPrefix string) (BookResult, error) {
-	intervals, sessionIDs, err := s.unbookedIntervals(ctx, tc, openEnd)
-	if err != nil || len(intervals) == 0 {
-		return BookResult{}, err
-	}
-	stepPrefix += ":" + sessionSetKey(sessionIDs)
-	projectID, err := s.timeProject(ctx, tc)
+	work, err := s.unbookedWork(ctx, tc, openEnd)
 	if err != nil {
 		return BookResult{}, err
+	}
+	result := BookResult{Source: work.source, Warning: work.warning}
+	if len(work.intervals) == 0 {
+		return result, nil
+	}
+	stepPrefix += ":" + work.setKey()
+	projectID, err := s.timeProject(ctx, tc)
+	if err != nil {
+		return result, err
 	}
 	loc, err := time.LoadLocation(tc.settings.Timezone)
 	if err != nil {
-		return BookResult{}, err
+		return result, err
 	}
 	description := tc.link.ItemTitle
 	if task, err := s.Store.Host.Tasks().Get(ctx, tc.taskID); err == nil && task.Title != "" {
 		description = task.Title
 	}
-	result := BookResult{Entries: PlanWorklogs(intervals, loc, tc.settings.Rounding())}
+	result.Entries = PlanWorklogs(work.intervals, loc, tc.settings.Rounding())
 	for i, entry := range result.Entries {
 		result.Minutes += entry.Minutes
 		err := s.step(ctx, tc, fmt.Sprintf("%s:worklog:%d", stepPrefix, i), func() error {
@@ -303,8 +315,60 @@ func (s *CompletionService) bookTime(ctx context.Context, tc *taskContext, openE
 			return result, fmt.Errorf("booking time on %s: %w", tc.link.ItemKey, err)
 		}
 	}
-	tc.ledger.MarkSessionsBooked(sessionIDs)
+	tc.ledger.MarkSessionsBooked(work.sessionIDs)
+	tc.ledger.MarkTurnsBooked(work.turns)
 	return result, s.Store.SaveLedger(ctx, tc.taskID, tc.ledger)
+}
+
+// unbookedWork is the agent time a booking covers: either sessions or turns.
+type unbookedWork struct {
+	source     TimeSource
+	warning    string
+	intervals  []Interval
+	sessionIDs []string
+	turns      []bookedTurn
+}
+
+// setKey identifies the booked sessions or turns independently of order.
+// Session keys keep their original form so ledgers from earlier versions
+// still match.
+func (w unbookedWork) setKey() string {
+	if w.source != TimeSourceTurns {
+		return sessionSetKey(w.sessionIDs)
+	}
+	ids := make([]string, len(w.turns))
+	for i, t := range w.turns {
+		ids[i] = t.TurnID
+	}
+	return "turns:" + sessionSetKey(ids)
+}
+
+// unbookedWork reads the time to book. With the Agent turns source it uses
+// turn timing when the workspace can read it, and otherwise falls back to
+// sessions with a warning, so auto-booking never waits on a grant or an
+// upgrade. Other turn read errors are returned so the event is redelivered.
+func (s *CompletionService) unbookedWork(ctx context.Context, tc *taskContext, openEnd time.Time) (unbookedWork, error) {
+	var warning string
+	if tc.settings.TimeSource == TimeSourceTurns {
+		availability := turnsAvailability(ctx, s.Store.Host, tc.workspaceID)
+		if availability.Available {
+			intervals, turns, err := s.unbookedTurnIntervals(ctx, tc, openEnd)
+			if err == nil {
+				return unbookedWork{source: TimeSourceTurns, intervals: intervals, turns: turns}, nil
+			}
+			if !turnsUnavailable(err) {
+				return unbookedWork{}, fmt.Errorf("reading Kandev agent turns: %w", err)
+			}
+			availability.Reason = fmt.Sprintf("Kandev refused the turn timing read: %s", status.Convert(err).Message())
+		}
+		warning = "Booked session time instead of agent turns. " + availability.Reason
+		log.Printf("windshift: task %s: %s", tc.taskID, warning)
+	}
+	intervals, ids, err := s.unbookedIntervals(ctx, tc, openEnd)
+	if err != nil {
+		return unbookedWork{}, err
+	}
+	return unbookedWork{source: TimeSourceSessions, warning: warning, intervals: intervals, sessionIDs: ids}, nil
 }
 
 func worklogRequest(e WorklogEntry, projectID, itemID int, timezone, description string) WorklogRequest {
@@ -332,7 +396,8 @@ func (s *CompletionService) unbookedIntervals(ctx context.Context, tc *taskConte
 	var intervals []Interval
 	var ids []string
 	for _, sess := range sessions {
-		if tc.ledger.SessionBooked(sess.ID) {
+		// A session with booked turns was booked through Agent turns.
+		if tc.ledger.SessionBooked(sess.ID) || tc.ledger.SessionHasBookedTurns(sess.ID) {
 			continue
 		}
 		if iv, ok := sessionInterval(sess, openEnd); ok {

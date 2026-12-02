@@ -144,3 +144,13 @@ func listTurns(ctx context.Context, reader pluginsdk.SessionTurnReader, query pl
 func turnInterval(t pluginsdk.SessionTurnObservation, openEnd time.Time) (Interval, bool) {
 	return spanInterval(t.StartedAt, t.CompletedAt, openEnd)
 }
+
+// turnsUnavailable reports whether a turn read failed because this host or
+// workspace cannot serve turn timing, rather than a transient failure.
+func turnsUnavailable(err error) bool {
+	switch status.Code(err) {
+	case codes.Unimplemented, codes.PermissionDenied, codes.Unavailable:
+		return true
+	}
+	return false
+}
