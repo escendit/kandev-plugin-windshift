@@ -495,18 +495,29 @@ func spanInterval(startedAt string, endedAt *string, openEnd time.Time) (Interva
 }
 
 func (s *CompletionService) timeProject(ctx context.Context, tc *taskContext) (int, error) {
-	if tc.link.TimeProjectID > 0 {
-		return tc.link.TimeProjectID, nil
+	var item *Item
+	if tc.link.TimeProjectID == 0 {
+		item, _ = tc.client.GetItem(ctx, tc.link.ItemID)
 	}
-	// The item's own or inherited project comes before the default: links
-	// saved before inherited projects were read have none recorded.
-	if item, err := tc.client.GetItem(ctx, tc.link.ItemID); err == nil && item.TimeProjectID > 0 {
-		return item.TimeProjectID, nil
-	}
-	if tc.settings.DefaultTimeProjectID > 0 {
-		return tc.settings.DefaultTimeProjectID, nil
+	if id := resolveTimeProject(tc.link, item, tc.settings); id > 0 {
+		return id, nil
 	}
 	return 0, fmt.Errorf("no Windshift time project for %s: set a default time project in the workspace settings", tc.link.ItemKey)
+}
+
+// resolveTimeProject picks the project time is booked on: the one recorded
+// on the link, then the item's own or inherited one (links saved before
+// inherited projects were read have none recorded), then the workspace
+// default. item may be nil. Zero means there is none.
+func resolveTimeProject(link TaskLink, item *Item, settings WorkspaceSettings) int {
+	switch {
+	case link.TimeProjectID > 0:
+		return link.TimeProjectID
+	case item != nil && item.TimeProjectID > 0:
+		return item.TimeProjectID
+	default:
+		return settings.DefaultTimeProjectID
+	}
 }
 
 func payloadString(payload map[string]any, key string) string {
