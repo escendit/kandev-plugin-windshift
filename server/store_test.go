@@ -41,7 +41,6 @@ func TestSettingsValidation(t *testing.T) {
 		"empty query":       func(s *WorkspaceSettings) { s.BaseURL = "https://windshift.example.com/?" },
 		"empty fragment":    func(s *WorkspaceSettings) { s.BaseURL = "https://windshift.example.com#" },
 		"credentials":       func(s *WorkspaceSettings) { s.BaseURL = "https://u:p@windshift.example.com" },
-		"turns not yet":     func(s *WorkspaceSettings) { s.TimeSource = TimeSourceTurns },
 		"unknown source":    func(s *WorkspaceSettings) { s.TimeSource = "guess" },
 	}
 	for name, mutate := range cases {
@@ -51,6 +50,10 @@ func TestSettingsValidation(t *testing.T) {
 			assert.Error(t, s.Validate())
 		})
 	}
+
+	turns := validSettings()
+	turns.TimeSource = TimeSourceTurns
+	assert.NoError(t, turns.Validate(), "agent turns is a valid time source")
 
 	local := validSettings()
 	local.BaseURL = "http://localhost:8080"
@@ -136,6 +139,25 @@ func TestStoreTaskLinkAndLedger(t *testing.T) {
 	require.NoError(t, store.DeleteLink(ctx, "task-1"))
 	_, found, _ = store.Link(ctx, "task-1")
 	assert.False(t, found)
+}
+
+func TestLedgerRecordsBookedTurnsAndTheirSessions(t *testing.T) {
+	store := Store{Host: newFakeHost(t)}
+	ctx := context.Background()
+
+	ledger, err := store.Ledger(ctx, "task-1")
+	require.NoError(t, err)
+	ledger.MarkTurnsBooked([]bookedTurn{{TurnID: "t1", SessionID: "s1"}, {TurnID: "t2", SessionID: "s1"}, {TurnID: "t1", SessionID: "s1"}})
+	require.NoError(t, store.SaveLedger(ctx, "task-1", ledger))
+
+	again, _ := store.Ledger(ctx, "task-1")
+	assert.True(t, again.TurnBooked("t1"))
+	assert.True(t, again.TurnBooked("t2"))
+	assert.False(t, again.TurnBooked("t3"))
+	assert.Equal(t, []string{"t1", "t2"}, again.BookedTurns)
+	assert.True(t, again.SessionHasBookedTurns("s1"))
+	assert.False(t, again.SessionHasBookedTurns("s2"))
+	assert.False(t, again.SessionBooked("s1"), "booking turns does not mark the whole session")
 }
 
 func TestLedgerBoundsProcessedEvents(t *testing.T) {

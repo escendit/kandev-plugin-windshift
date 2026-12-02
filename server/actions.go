@@ -175,9 +175,15 @@ func (p *windshiftPlugin) settingsGet(ctx context.Context, actx pluginsdk.Verifi
 	if err != nil {
 		return nil, err
 	}
+	turns := turnsAvailability(ctx, p.Host(), actx.WorkspaceID)
+	// A workspace that never saved settings starts on Agent turns once the
+	// host can serve them; a saved choice is never changed.
+	if !found && turns.Available {
+		settings.TimeSource = TimeSourceTurns
+	}
 	return map[string]any{
 		"configured": found && token != "", "token_set": token != "", "enabled": enabled,
-		"settings": settings, "health": h,
+		"settings": settings, "health": h, "turns": turns,
 	}, nil
 }
 

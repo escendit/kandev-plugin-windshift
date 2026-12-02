@@ -76,19 +76,40 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
 - **Auto-close** (checkbox): when a linked task completes, the item moves to the
   configured status or the first Done-type status.
 - **Comment on close** (checkbox): posts a short completion comment first.
-- **Auto-book time** (checkbox): books the task's agent session time.
-  - Overlapping sessions are added up.
+- **Auto-book time** (checkbox): books the task's agent time.
+- **Time source**: how agent time is measured.
+  - *Agent turns* (default for new workspaces when available) books each
+    agent turn from start to completion. Gaps between turns, such as waiting
+    for your next message, are not booked. Waits for approval or a
+    clarification inside a turn are, because Kandev reports turn times only.
+    It needs the workspace grant `host.v2.read:session_turns` (session turn
+    timing) for this plugin. Until it is granted, booking uses sessions and
+    the settings page, the task panel and the booking message say why.
+    When Kandev's turn timing is only briefly down, a booking fails and is
+    retried (Kandev redelivers the completion event 3 times; **Book agent
+    time** can be clicked again). Only the fourth failed attempt books
+    session time instead.
+  - *Sessions (start to end)* books each session's whole span, including idle
+    time. Workspaces that saved this choice keep it.
+  - Switching sources never books the same time twice: a session that had
+    turns booked is skipped by Sessions, and turns of a session booked as a
+    whole are skipped by Agent turns. Unbooked turns of a partly booked
+    session are then not booked by Sessions.
+- **Booking rules** (both sources):
+  - Overlapping sessions or turns are added up.
   - Rounding (checkbox, default on) applies to the task total: increment 5, 10,
     15, 30 (default) or 60 minutes, up (default) or to nearest.
   - Worklogs are split per calendar day in the configured timezone; the rounding
     difference goes on the last day.
-  - A day with more than 24h of parallel session time gets one worklog per
-    session, at the session's start time.
+  - A day with more than 24h of parallel time gets one worklog per session or
+    turn, at its start time.
   - Time is booked on the item's time project, or the one it inherits, and
     otherwise on the workspace's default time project.
-  - Each session is booked once, even when a task is reopened and completed again.
-  - **Book agent time** in the task panel books only sessions that have ended;
-    a running session is booked once it ends. Retrying after a failure never
+  - Each session or turn is booked once, even when a task is reopened and
+    completed again.
+  - **Book agent time** in the task panel books only sessions or turns that
+    have ended; running ones are booked once they end. On completion, running
+    ones are booked up to the completion time. Retrying after a failure never
     creates the same worklog twice.
 
 Redelivered events are safe: every comment, transition and worklog is recorded
@@ -104,9 +125,10 @@ and Anyone.
 
 ## Limitations
 
-- **Time source**: only *Sessions (start to end)* is available. Session spans can
-  include idle time. *Agent turns* needs Kandev to expose per-turn timing to
-  plugins; see issue #2.
+- **Time source**: *Agent turns* counts waits for approval or clarification
+  inside a turn; only the gaps between turns are left out. *Sessions* include
+  all idle time.
+- Requires Kandev 0.106.0 or later.
 - **Health**: the connection is checked when settings are saved and on
   **Test connection**; there is no background poller.
 - **Statuses with required fields** cannot be set from Kandev; use Windshift.

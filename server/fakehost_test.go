@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // fakeHost implements the Host methods the plugin uses. Unused methods come
@@ -22,6 +25,8 @@ type fakeHost struct {
 	tasks    map[string]*pluginsdk.Task
 	sessions []pluginsdk.Session
 	created  []pluginsdk.CreateTaskInput
+
+	turnSupport turnSupport
 }
 
 func newFakeHost(t *testing.T) *fakeHost {
@@ -135,4 +140,101 @@ func (f fakeTasks) Move(context.Context, pluginsdk.MoveTaskInput) (*pluginsdk.Mo
 
 func (f fakeSessions) CodeStats(context.Context, pluginsdk.SessionFilter, pluginsdk.Page) ([]pluginsdk.SessionCodeStats, *pluginsdk.PageInfo, error) {
 	return nil, nil, errors.New("not used")
+}
+
+// fakeTurn is an agent turn of one task.
+type fakeTurn struct {
+	TaskID string
+	pluginsdk.SessionTurnObservation
+}
+
+// turnSupport configures the fake host's session turn timing. The zero value
+// is a Kandev host without turn timing.
+type turnSupport struct {
+	enabled    bool // the host exposes the reader and capability discovery
+	supported  bool // discovery reports the operation as supported
+	authorized bool // the workspace granted host.v2.read:session_turns
+	reason     string
+	capErr     error // GetCapabilityContext fails
+	listErr    error // every ListSessionTurns call fails
+	taskErr    error // task-selector queries fail (session queries succeed)
+	pageSize   int   // items per page; zero returns everything at once
+	turns      []fakeTurn
+	queries    []pluginsdk.SessionTurnQuery
+}
+
+func (h *fakeHost) SessionTurns() pluginsdk.SessionTurnReader {
+	if !h.turnSupport.enabled {
+		return nil
+	}
+	return fakeTurnReader{h}
+}
+
+func (h *fakeHost) GetCapabilityContext(_ context.Context, workspaceID string) (*pluginsdk.CapabilityContext, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ts := h.turnSupport
+	if !ts.enabled {
+		return nil, status.Error(codes.Unimplemented, "unknown method GetCapabilityContext")
+	}
+	if ts.capErr != nil {
+		return nil, ts.capErr
+	}
+	return &pluginsdk.CapabilityContext{WorkspaceID: workspaceID, Operations: []pluginsdk.CapabilityOperation{
+		{Method: "ListTasksExact", Supported: true, Authorized: true},
+		{Method: sessionTurnsMethod, CapabilityID: sessionTurnsGrant, Supported: ts.supported, Authorized: ts.authorized, UnavailableReason: ts.reason},
+	}}, nil
+}
+
+type fakeTurnReader struct{ h *fakeHost }
+
+func (f fakeTurnReader) ListSessionTurns(_ context.Context, q pluginsdk.SessionTurnQuery) (pluginsdk.SessionTurnPage, error) {
+	f.h.mu.Lock()
+	defer f.h.mu.Unlock()
+	ts := &f.h.turnSupport
+	ts.queries = append(ts.queries, q)
+	if ts.listErr != nil {
+		return pluginsdk.SessionTurnPage{}, ts.listErr
+	}
+	if q.TaskID != "" && ts.taskErr != nil {
+		return pluginsdk.SessionTurnPage{}, ts.taskErr
+	}
+	if (q.TaskID == "") == (q.SessionID == "") {
+		return pluginsdk.SessionTurnPage{}, status.Error(codes.InvalidArgument, "exactly one selector")
+	}
+	var all []pluginsdk.SessionTurnObservation
+	for _, t := range ts.turns {
+		if q.TaskID != "" && t.TaskID == q.TaskID || q.SessionID != "" && t.SessionID == q.SessionID {
+			all = append(all, t.SessionTurnObservation)
+		}
+	}
+	start := 0
+	if q.Page.Cursor != "" {
+		if q.Page.SnapshotVersion != "snap-1" {
+			return pluginsdk.SessionTurnPage{}, status.Error(codes.FailedPrecondition, "snapshot mismatch")
+		}
+		n, err := strconv.Atoi(q.Page.Cursor)
+		if err != nil {
+			return pluginsdk.SessionTurnPage{}, status.Error(codes.InvalidArgument, "bad cursor")
+		}
+		start = n
+	}
+	end := len(all)
+	if ts.pageSize > 0 && start+ts.pageSize < end {
+		end = start + ts.pageSize
+	}
+	info := pluginsdk.ExactReadPageInfo{SnapshotVersion: "snap-1"}
+	if end < len(all) {
+		info.HasMore = true
+		info.NextCursor = strconv.Itoa(end)
+	}
+	return pluginsdk.SessionTurnPage{Items: all[start:end], PageInfo: info}, nil
+}
+
+func turn(id, taskID, sessionID, start, end string) fakeTurn {
+	t := fakeTurn{TaskID: taskID, SessionTurnObservation: pluginsdk.SessionTurnObservation{TurnID: id, SessionID: sessionID, StartedAt: start}}
+	if end != "" {
+		t.CompletedAt = &end
+	}
+	return t
 }
