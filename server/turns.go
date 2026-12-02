@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -30,43 +31,27 @@ type turnsStatus struct {
 	err error
 }
 
-// capabilityHost is the part of pluginsdk.ExactHost needed to discover
-// whether the Host serves and authorizes turn timing.
-type capabilityHost interface {
-	GetCapabilityContext(ctx context.Context, workspaceID string) (*pluginsdk.CapabilityContext, error)
-}
-
 // turnsAvailability checks that the Host has the turn timing reader, that it
 // can serve it, and that the workspace granted it to this plugin.
 func turnsAvailability(ctx context.Context, host pluginsdk.Host, workspaceID string) turnsStatus {
 	if _, ok := pluginsdk.HostSessionTurns(host); !ok {
 		return turnsStatus{Reason: olderKandevReason}
 	}
-	discovery, ok := host.(capabilityHost)
-	if !ok {
+	_, op, err := capabilityOperation(ctx, host, workspaceID, sessionTurnsMethod)
+	switch {
+	case errors.Is(err, errNoCapabilityContext):
 		return turnsStatus{Reason: olderKandevReason}
-	}
-	capabilities, err := discovery.GetCapabilityContext(ctx, workspaceID)
-	if status.Code(err) == codes.Unimplemented {
-		return turnsStatus{Reason: olderKandevReason}
-	}
-	if err != nil {
+	case err != nil:
 		return turnsStatus{Reason: fmt.Sprintf("Kandev could not report whether turn timing is available: %v", err), err: err}
+	case op == nil:
+		return turnsStatus{Reason: olderKandevReason}
+	case !op.Supported:
+		return turnsStatus{Reason: fmt.Sprintf("This Kandev server cannot provide turn timing (%s).", op.UnavailableReason)}
+	case !op.Authorized:
+		return turnsStatus{Reason: fmt.Sprintf("Allow the Windshift plugin to read session turn timing (%s) in this workspace's plugin permissions.", sessionTurnsGrant)}
+	default:
+		return turnsStatus{Available: true}
 	}
-	for _, op := range capabilities.Operations {
-		if op.Method != sessionTurnsMethod {
-			continue
-		}
-		switch {
-		case !op.Supported:
-			return turnsStatus{Reason: fmt.Sprintf("This Kandev server cannot provide turn timing (%s).", op.UnavailableReason)}
-		case !op.Authorized:
-			return turnsStatus{Reason: fmt.Sprintf("Allow the Windshift plugin to read session turn timing (%s) in this workspace's plugin permissions.", sessionTurnsGrant)}
-		default:
-			return turnsStatus{Available: true}
-		}
-	}
-	return turnsStatus{Reason: olderKandevReason}
 }
 
 // turnPageLimit is the largest page the Host serves.

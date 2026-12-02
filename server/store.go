@@ -130,6 +130,9 @@ type TaskLink struct {
 	ItemTitle            string `json:"item_title"`
 	ItemURL              string `json:"item_url"`
 	TimeProjectID        int    `json:"time_project_id"`
+	// HostLink is the outcome of linking the task to the item in Kandev's
+	// source-issue contract; nil until it was tried.
+	HostLink *HostLink `json:"host_link,omitempty"`
 }
 
 // MatchesSettings reports whether the link still points into the Kandev

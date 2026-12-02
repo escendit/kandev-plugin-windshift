@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -27,6 +28,7 @@ type fakeHost struct {
 	created  []pluginsdk.CreateTaskInput
 
 	turnSupport turnSupport
+	links       linkSupport
 }
 
 func newFakeHost(t *testing.T) *fakeHost {
@@ -173,17 +175,80 @@ func (h *fakeHost) SessionTurns() pluginsdk.SessionTurnReader {
 func (h *fakeHost) GetCapabilityContext(_ context.Context, workspaceID string) (*pluginsdk.CapabilityContext, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	ts := h.turnSupport
-	if !ts.enabled {
+	ts, ls := h.turnSupport, h.links
+	if !ts.enabled && !ls.enabled {
 		return nil, status.Error(codes.Unimplemented, "unknown method GetCapabilityContext")
 	}
 	if ts.capErr != nil {
 		return nil, ts.capErr
 	}
-	return &pluginsdk.CapabilityContext{WorkspaceID: workspaceID, Operations: []pluginsdk.CapabilityOperation{
-		{Method: "ListTasksExact", Supported: true, Authorized: true},
-		{Method: sessionTurnsMethod, CapabilityID: sessionTurnsGrant, Supported: ts.supported, Authorized: ts.authorized, UnavailableReason: ts.reason},
-	}}, nil
+	if ls.capErr != nil {
+		return nil, ls.capErr
+	}
+	caps := &pluginsdk.CapabilityContext{WorkspaceID: workspaceID, ApprovalRevision: 3, ManifestDigest: "digest-1",
+		Operations: []pluginsdk.CapabilityOperation{{Method: "ListTasksExact", Supported: true, Authorized: true}}}
+	if ts.enabled {
+		caps.Operations = append(caps.Operations, pluginsdk.CapabilityOperation{
+			Method: sessionTurnsMethod, CapabilityID: sessionTurnsGrant, Supported: ts.supported, Authorized: ts.authorized, UnavailableReason: ts.reason})
+	}
+	if ls.enabled {
+		caps.Operations = append(caps.Operations,
+			pluginsdk.CapabilityOperation{Method: sourceIssueLinkMethod, CapabilityID: sourceIssuesWriteGrant, Supported: true, Authorized: ls.writeGranted},
+			pluginsdk.CapabilityOperation{Method: sourceIssueReadMethod, CapabilityID: sourceIssuesReadGrant, Supported: true, Authorized: ls.readGranted})
+	}
+	return caps, nil
+}
+
+// linkSupport configures the fake host's source-issue links. The zero value
+// is a Kandev host without them. By default the Host behaves like Kandev:
+// the first link of a task sticks, repeating it is ALREADY_APPLIED and a
+// different one is a CONFLICT.
+type linkSupport struct {
+	enabled      bool
+	writeGranted bool // host.v2.write:source_issues
+	readGranted  bool // host.v2.read:source_issues
+	capErr       error
+	result       pluginsdk.CommandStatus // overrides the outcome when set
+	err          error                   // Link fails with this error
+	linked       map[string]string       // task id -> source id
+	commands     []pluginsdk.SourceIssueLinkCommand
+}
+
+func (h *fakeHost) SourceIssueLinks() pluginsdk.ExactSourceIssueLinkManager {
+	if !h.links.enabled {
+		return nil
+	}
+	return fakeLinks{h}
+}
+
+type fakeLinks struct{ h *fakeHost }
+
+func (f fakeLinks) Link(_ context.Context, c pluginsdk.SourceIssueLinkCommand) (*pluginsdk.CommandResult, *pluginsdk.SourceIssueWritebackReceipt, error) {
+	f.h.mu.Lock()
+	defer f.h.mu.Unlock()
+	ls := &f.h.links
+	ls.commands = append(ls.commands, c)
+	if ls.err != nil {
+		return nil, nil, ls.err
+	}
+	result := ls.result
+	if result == "" {
+		switch existing, found := ls.linked[c.TaskID]; {
+		case !ls.writeGranted:
+			result = pluginsdk.CommandDenied
+		case !found:
+			result = pluginsdk.CommandApplied
+			if ls.linked == nil {
+				ls.linked = map[string]string{}
+			}
+			ls.linked[c.TaskID] = c.SourceID
+		case existing == c.SourceID:
+			result = pluginsdk.CommandAlreadyApplied
+		default:
+			result = pluginsdk.CommandConflict
+		}
+	}
+	return &pluginsdk.CommandResult{Status: result, Reason: strings.ToLower(string(result))}, nil, nil
 }
 
 type fakeTurnReader struct{ h *fakeHost }
