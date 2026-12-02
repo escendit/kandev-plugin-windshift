@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"os"
 	"strconv"
 	"testing"
@@ -90,6 +92,26 @@ func TestLiveItemAndTransitions(t *testing.T) {
 	transitions, err := env.client.AvailableTransitions(ctx, env.itemID)
 	require.NoError(t, err)
 	assert.NotEmpty(t, transitions.Current)
+}
+
+// TestLiveSCMLinks checks the shape of an item's Development section.
+// Windshift 0.9.6 and older have no such route and answer 404.
+func TestLiveSCMLinks(t *testing.T) {
+	env := newLiveEnv(t)
+	env.need(t, env.itemID, "WINDSHIFT_E2E_ITEM_ID")
+
+	links, err := env.client.ListSCMLinks(context.Background(), env.itemID)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+		t.Skip("this Windshift has no scm-links route (0.9.6 or older)")
+	}
+	require.NoError(t, err)
+	for _, l := range links {
+		assert.Equal(t, env.itemID, l.ItemID)
+		assert.Contains(t, []string{"branch", "pull_request", "commit"}, l.LinkType)
+		assert.NotEmpty(t, l.ExternalID)
+	}
+	t.Logf("item %d has %d SCM links", env.itemID, len(links))
 }
 
 func TestLiveInheritedTimeProject(t *testing.T) {
