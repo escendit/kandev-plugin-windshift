@@ -346,13 +346,20 @@ func (w unbookedWork) setKey() string {
 // unbookedWork reads the time to book. With the Agent turns source it uses
 // turn timing when the workspace can read it, and otherwise falls back to
 // sessions with a warning, so auto-booking never waits on a grant or an
-// upgrade. A temporary outage is returned turnOutageRetries times per
-// booking key before falling back, so the event is redelivered first. Other
-// turn read errors are always returned.
+// upgrade. A temporary outage, or a failed availability check, is returned
+// turnOutageRetries times per booking key before falling back, so the event
+// is redelivered first. Other turn read errors are always returned.
 func (s *CompletionService) unbookedWork(ctx context.Context, tc *taskContext, openEnd time.Time, bookingKey string) (unbookedWork, error) {
 	var warning string
 	if tc.settings.TimeSource == TimeSourceTurns {
 		availability := turnsAvailability(ctx, s.Store.Host, tc.workspaceID)
+		if availability.err != nil {
+			// Unknown is not unavailable: retry before falling back.
+			readErr := fmt.Errorf("checking Kandev turn timing: %w", availability.err)
+			if retry, err := s.countTurnOutage(ctx, tc, bookingKey, readErr); retry || err != nil {
+				return unbookedWork{}, err
+			}
+		}
 		if availability.Available {
 			intervals, turns, err := s.unbookedTurnIntervals(ctx, tc, openEnd)
 			if err == nil {

@@ -286,3 +286,21 @@ func TestTurnOutageCountResetsOnceTurnsAreReadable(t *testing.T) {
 	assert.Empty(t, ledger.BookedSessions)
 	assert.Empty(t, ledger.TurnOutages)
 }
+
+func TestFailedTurnsDiscoveryIsRetriedBeforeFallingBackToSessions(t *testing.T) {
+	f, _ := turnsFixture(t)
+	f.host.turnSupport.capErr = status.Error(codes.Unavailable, "host restarting")
+	ctx := context.Background()
+
+	for attempt := 1; attempt <= turnOutageRetries; attempt++ {
+		err := f.service.HandleEvent(ctx, completedEvent("evt-1"))
+		require.Error(t, err, "delivery %d asks Kandev to redeliver", attempt)
+		assert.Contains(t, err.Error(), "host restarting")
+		assert.Empty(t, f.stub.bodies("/rest/api/v2/time/worklogs"))
+	}
+
+	require.NoError(t, f.service.HandleEvent(ctx, completedEvent("evt-1")), "the last delivery falls back")
+	ledger, _ := f.service.Store.Ledger(ctx, "task-1")
+	assert.Equal(t, []string{"s1"}, ledger.BookedSessions)
+	assert.Empty(t, ledger.TurnOutages)
+}

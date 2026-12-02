@@ -25,6 +25,9 @@ const olderKandevReason = "Agent turns need Kandev 0.106.0 or later."
 type turnsStatus struct {
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
+	// err is set when discovery failed, so availability is unknown rather
+	// than ruled out. Booking retries it like a turn read outage.
+	err error
 }
 
 // capabilityHost is the part of pluginsdk.ExactHost needed to discover
@@ -48,7 +51,7 @@ func turnsAvailability(ctx context.Context, host pluginsdk.Host, workspaceID str
 		return turnsStatus{Reason: olderKandevReason}
 	}
 	if err != nil {
-		return turnsStatus{Reason: fmt.Sprintf("Kandev could not report whether turn timing is available: %v", err)}
+		return turnsStatus{Reason: fmt.Sprintf("Kandev could not report whether turn timing is available: %v", err), err: err}
 	}
 	for _, op := range capabilities.Operations {
 		if op.Method != sessionTurnsMethod {
