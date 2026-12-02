@@ -115,6 +115,40 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
 Redelivered events are safe: every comment, transition and worklog is recorded
 per event in task state and never repeated.
 
+## Kandev source issues
+
+The plugin is the `windshift` source-issue provider in Kandev's source-issue
+contract, as Jira and Linear are built in. Other Kandev features and plugins
+(such as the Coordinator) can then use a task's linked Windshift item the same
+way they use a linked Jira or Linear issue:
+
+- **Read** the item: key, title, status, URL and the statuses it can move to.
+  Statuses with required fields and the current status are not offered.
+- **Comment** on it (a public comment).
+- **Transition** it to one of the offered statuses.
+- **Log work** on it: a start time, a duration and an optional comment. The
+  time is booked in exact minutes (at least one) in the workspace's timezone,
+  with one worklog per calendar day, on the same time project as **Book agent
+  time** uses. This is offered only when the item has a time project, its own,
+  inherited or the workspace default.
+
+Every write re-reads the item first and is refused when it changed since the
+caller read it. Kandev records each write once and never repeats it.
+
+**Linking.** Kandev sends these calls to the plugin only for tasks it linked
+there. Linking a task in the task panel or with **+ Task** also links it in
+Kandev. Tasks linked earlier are linked in Kandev when their task panel opens
+or when they complete. When linking in Kandev fails, the plugin's own link and
+features keep working; the task panel says why when it is worth acting on.
+
+**Permissions.** Under the workspace's plugin permissions, allow the Windshift
+plugin `host.v2.write:source_issues` (linking, comments, transitions and
+worklogs) and `host.v2.read:source_issues` (reading the item). Until then the
+settings page says which grant is missing. These permissions change the
+plugin's approved capability set, so each workspace approves the plugin's
+permissions again after upgrading. Until it does, *Agent turns* falls back to
+session times, as the settings page says.
+
 ## Windshift token scopes
 
 `items:read`, `items:write`, `workspaces:read`, `time:read`, `time:write`.
@@ -159,6 +193,18 @@ and Anyone.
 - The task panel is offered based on the **active** workspace, because Kandev
   does not tell plugins a panel's workspace before it opens.
 - Turning Windshift on or off requires a Kandev administrator.
+- **Kandev source issues**: Kandev keeps a task's first source-issue link for
+  good.
+  - After **Unlink**, Kandev can no longer use the old item; Kandev features
+    report that the link changed.
+  - A task re-linked to another item stays linked to the first one in Kandev,
+    and the task panel says so. Linking the first item again makes it usable
+    again.
+  - A task that already has a Jira or Linear issue cannot get a Windshift one.
+- **Worklogs from other Kandev features** are not matched against the
+  plugin's own booking: Kandev does not say which session they cover. Use
+  either **Auto-book time** or another feature that logs work, not both, or
+  time is booked twice.
 
 ## Development
 
