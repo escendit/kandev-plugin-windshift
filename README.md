@@ -65,6 +65,10 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
     It needs the workspace grant `host.v2.read:session_turns` (session turn
     timing) for this plugin. Until it is granted, booking uses sessions and
     the settings page, the task panel and the booking message say why.
+    When Kandev's turn timing is only briefly down, a booking fails and is
+    retried (Kandev redelivers the completion event 3 times; **Book agent
+    time** can be clicked again). Only the fourth failed attempt books
+    session time instead.
   - *Sessions (start to end)* books each session's whole span, including idle
     time. Workspaces that saved this choice keep it.
   - Switching sources never books the same time twice: a session that had

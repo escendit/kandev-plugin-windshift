@@ -173,7 +173,6 @@ func TestBookingFallsBackToSessionsWhenTurnsAreUnavailable(t *testing.T) {
 		"not granted":    {func(ts *turnSupport) { ts.authorized = false }, sessionTurnsGrant},
 		"grant revoked":  {func(ts *turnSupport) { ts.listErr = status.Error(codes.PermissionDenied, "revoked") }, "revoked"},
 		"method missing": {func(ts *turnSupport) { ts.listErr = status.Error(codes.Unimplemented, "unknown method") }, "unknown method"},
-		"source down":    {func(ts *turnSupport) { ts.listErr = status.Error(codes.Unavailable, "timing source unavailable") }, "timing source unavailable"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -252,4 +251,38 @@ func TestTurnBookingRetryDoesNotDuplicateWorklogs(t *testing.T) {
 	ledger, _ := f.service.Store.Ledger(ctx, "task-1")
 	assert.Equal(t, []string{"t1", "t2"}, ledger.BookedTurns)
 	assert.Len(t, ledger.WorklogIDs, 2)
+}
+
+func TestTurnOutageIsRetriedBeforeFallingBackToSessions(t *testing.T) {
+	f, _ := turnsFixture(t)
+	f.host.turnSupport.listErr = status.Error(codes.Unavailable, "timing source unavailable")
+	ctx := context.Background()
+
+	for attempt := 1; attempt <= turnOutageRetries; attempt++ {
+		err := f.service.HandleEvent(ctx, completedEvent("evt-1"))
+		require.Error(t, err, "delivery %d asks Kandev to redeliver", attempt)
+		assert.Contains(t, err.Error(), "timing source unavailable")
+		assert.Empty(t, f.stub.bodies("/rest/api/v2/time/worklogs"))
+	}
+
+	require.NoError(t, f.service.HandleEvent(ctx, completedEvent("evt-1")), "the last delivery falls back")
+	assert.NotEmpty(t, f.stub.bodies("/rest/api/v2/time/worklogs"))
+	ledger, _ := f.service.Store.Ledger(ctx, "task-1")
+	assert.Contains(t, ledger.BookedSessions, "s1")
+	assert.Empty(t, ledger.BookedTurns)
+	assert.Empty(t, ledger.TurnOutages)
+}
+
+func TestTurnOutageCountResetsOnceTurnsAreReadable(t *testing.T) {
+	f, _ := turnsFixture(t)
+	f.host.turnSupport.listErr = status.Error(codes.Unavailable, "timing source unavailable")
+	ctx := context.Background()
+	require.Error(t, f.service.HandleEvent(ctx, completedEvent("evt-1")))
+
+	f.host.turnSupport.listErr = nil
+	require.NoError(t, f.service.HandleEvent(ctx, completedEvent("evt-1")))
+	ledger, _ := f.service.Store.Ledger(ctx, "task-1")
+	assert.NotEmpty(t, ledger.BookedTurns, "turns were booked, not sessions")
+	assert.Empty(t, ledger.BookedSessions)
+	assert.Empty(t, ledger.TurnOutages)
 }

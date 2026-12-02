@@ -149,8 +149,17 @@ func turnInterval(t pluginsdk.SessionTurnObservation, openEnd time.Time) (Interv
 // workspace cannot serve turn timing, rather than a transient failure.
 func turnsUnavailable(err error) bool {
 	switch status.Code(err) {
-	case codes.Unimplemented, codes.PermissionDenied, codes.Unavailable:
+	case codes.Unimplemented, codes.PermissionDenied:
 		return true
 	}
 	return false
 }
+
+// turnOutageRetries matches Kandev's event redelivery (3 retries after the
+// first delivery), so auto-booking falls back to sessions only on the last
+// delivery of a completion event.
+const turnOutageRetries = 3
+
+// turnsOutage reports whether a turn read failed because turn timing is
+// temporarily down. Such reads are retried before booking falls back.
+func turnsOutage(err error) bool { return status.Code(err) == codes.Unavailable }

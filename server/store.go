@@ -146,10 +146,13 @@ type Ledger struct {
 	// BookedTurns lists agent turns booked by the Agent turns time source,
 	// and TurnSessions the sessions they belong to. Sessions mode skips
 	// those sessions so switching sources never books time twice.
-	BookedTurns    []string `json:"booked_turns,omitempty"`
-	TurnSessions   []string `json:"turn_sessions,omitempty"`
-	WorklogIDs     []int    `json:"worklog_ids"`
-	CompletedSteps []string `json:"completed_steps"`
+	BookedTurns  []string `json:"booked_turns,omitempty"`
+	TurnSessions []string `json:"turn_sessions,omitempty"`
+	// TurnOutages counts failed turn reads per booking (event id or
+	// "manual-book") while turn timing is temporarily down.
+	TurnOutages    map[string]int `json:"turn_outages,omitempty"`
+	WorklogIDs     []int          `json:"worklog_ids"`
+	CompletedSteps []string       `json:"completed_steps"`
 }
 
 // MarkStep records a finished side effect, keeping only recent steps.

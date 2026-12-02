@@ -280,7 +280,7 @@ type BookResult struct {
 // booked, so a retry after a partial failure skips worklogs that were
 // already created.
 func (s *CompletionService) bookTime(ctx context.Context, tc *taskContext, openEnd time.Time, stepPrefix string) (BookResult, error) {
-	work, err := s.unbookedWork(ctx, tc, openEnd)
+	work, err := s.unbookedWork(ctx, tc, openEnd, stepPrefix)
 	if err != nil {
 		return BookResult{}, err
 	}
@@ -346,17 +346,23 @@ func (w unbookedWork) setKey() string {
 // unbookedWork reads the time to book. With the Agent turns source it uses
 // turn timing when the workspace can read it, and otherwise falls back to
 // sessions with a warning, so auto-booking never waits on a grant or an
-// upgrade. Other turn read errors are returned so the event is redelivered.
-func (s *CompletionService) unbookedWork(ctx context.Context, tc *taskContext, openEnd time.Time) (unbookedWork, error) {
+// upgrade. A temporary outage is returned turnOutageRetries times per
+// booking key before falling back, so the event is redelivered first. Other
+// turn read errors are always returned.
+func (s *CompletionService) unbookedWork(ctx context.Context, tc *taskContext, openEnd time.Time, bookingKey string) (unbookedWork, error) {
 	var warning string
 	if tc.settings.TimeSource == TimeSourceTurns {
 		availability := turnsAvailability(ctx, s.Store.Host, tc.workspaceID)
 		if availability.Available {
 			intervals, turns, err := s.unbookedTurnIntervals(ctx, tc, openEnd)
 			if err == nil {
-				return unbookedWork{source: TimeSourceTurns, intervals: intervals, turns: turns}, nil
+				return unbookedWork{source: TimeSourceTurns, intervals: intervals, turns: turns}, s.clearTurnOutages(ctx, tc)
 			}
-			if !turnsUnavailable(err) {
+			if turnsOutage(err) {
+				if retry, err := s.countTurnOutage(ctx, tc, bookingKey, err); retry || err != nil {
+					return unbookedWork{}, err
+				}
+			} else if !turnsUnavailable(err) {
 				return unbookedWork{}, fmt.Errorf("reading Kandev agent turns: %w", err)
 			}
 			availability.Reason = fmt.Sprintf("Kandev refused the turn timing read: %s", status.Convert(err).Message())
@@ -369,6 +375,35 @@ func (s *CompletionService) unbookedWork(ctx context.Context, tc *taskContext, o
 		return unbookedWork{}, err
 	}
 	return unbookedWork{source: TimeSourceSessions, warning: warning, intervals: intervals, sessionIDs: ids}, nil
+}
+
+// countTurnOutage records a temporary turn read failure for one booking. It
+// reports true with the error to return while retries remain, and false once
+// they are used up and booking should fall back to sessions. A ledger save
+// failure is returned either way.
+func (s *CompletionService) countTurnOutage(ctx context.Context, tc *taskContext, bookingKey string, readErr error) (bool, error) {
+	attempt := tc.ledger.TurnOutages[bookingKey] + 1
+	if attempt > turnOutageRetries {
+		delete(tc.ledger.TurnOutages, bookingKey)
+		return false, s.Store.SaveLedger(ctx, tc.taskID, tc.ledger)
+	}
+	if tc.ledger.TurnOutages == nil {
+		tc.ledger.TurnOutages = map[string]int{}
+	}
+	tc.ledger.TurnOutages[bookingKey] = attempt
+	if err := s.Store.SaveLedger(ctx, tc.taskID, tc.ledger); err != nil {
+		return true, err
+	}
+	return true, fmt.Errorf("reading Kandev agent turns (attempt %d of %d before booking session time): %w", attempt, turnOutageRetries+1, readErr)
+}
+
+// clearTurnOutages forgets failed turn reads once a read succeeds.
+func (s *CompletionService) clearTurnOutages(ctx context.Context, tc *taskContext) error {
+	if len(tc.ledger.TurnOutages) == 0 {
+		return nil
+	}
+	tc.ledger.TurnOutages = nil
+	return s.Store.SaveLedger(ctx, tc.taskID, tc.ledger)
 }
 
 func worklogRequest(e WorklogEntry, projectID, itemID int, timezone, description string) WorklogRequest {
