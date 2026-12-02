@@ -1427,3 +1427,46 @@ test("the task panel warns when booking falls back to sessions", async () => {
   assert.deepEqual(toasts.map((t) => t[0]), ["success", "error"]);
   assert.ok(toasts[1][1].includes("Booked session time instead of agent turns"));
 });
+
+test("the task panel explains why Kandev cannot use the linked item", async () => {
+  const base = { item_id: 42, item_key: "WEB-12", item_title: "Fix login", item_url: "https://w/42" };
+  const cases = [
+    { host_link: { status: "conflict", item_id: 42, reason: "Kandev already has a source issue for this task." }, shown: "Kandev already has a source issue" },
+    { host_link: { status: "needs_permission", item_id: 42, reason: "Allow host.v2.write:source_issues." }, shown: "host.v2.write:source_issues" },
+    { host_link: { status: "linked", item_id: 42, reason: "Allow host.v2.read:source_issues." }, shown: "host.v2.read:source_issues" },
+    { host_link: { status: "linked", item_id: 42 }, shown: null },
+    { host_link: { status: "unavailable", item_id: 42, reason: "Needs Kandev 0.106.0 or later." }, shown: null },
+    { host_link: { status: "error", item_id: 42, reason: "linking in Kandev failed: down" }, shown: null },
+    { host_link: undefined, shown: null },
+  ];
+  for (const c of cases) {
+    const { host } = fakeHost({ "task.get": { link: { ...base, host_link: c.host_link } } });
+    const Panel = bundle.makeTaskPanel(host);
+    const root = (await render(React.createElement(Panel, { taskId: "task-1", panelId: "p" }))).root;
+    const text = textOf(root);
+    assert.ok(text.includes("Fix login"), "the linked view renders");
+    if (c.shown) {
+      assert.ok(text.includes(c.shown), `${c.host_link.status}: the reason is shown`);
+    } else {
+      assert.ok(!text.includes(c.host_link?.reason ?? "\u0000"), `${c.host_link?.status}: nothing is shown`);
+    }
+  }
+});
+
+test("settings explain which grants Kandev source issues still need", async () => {
+  const reason = "Allow the Windshift plugin to link tasks (host.v2.write:source_issues) and read them (host.v2.read:source_issues).";
+  for (const [sourceIssues, shown] of [
+    [{ available: false, reason }, true],
+    [{ available: true }, false],
+    [undefined, false],
+  ]) {
+    const { host } = fakeHost({
+      "settings.get": { ...savedSettings, source_issues: sourceIssues },
+      "windshift.statuses": { statuses: [] },
+      "windshift.time_projects": { time_projects: [] },
+    });
+    const Settings = bundle.makeSettingsPage(host);
+    const root = (await render(React.createElement(Settings, { workspaceId: "ws-a" }))).root;
+    assert.equal(textOf(root).includes("host.v2.write:source_issues"), shown, JSON.stringify(sourceIssues));
+  }
+});
