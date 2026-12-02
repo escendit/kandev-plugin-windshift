@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"net/http"
+	"os"
+	"regexp"
 	"testing"
 
 	"github.com/kdlbs/kandev/pluginsdk"
@@ -161,4 +163,13 @@ func TestCompletionLinksTheTaskInKandev(t *testing.T) {
 	link, _, err := f.plugin.store().Link(context.Background(), "task-1")
 	require.NoError(t, err)
 	assert.Equal(t, hostLinkLinked, link.HostLink.Status)
+}
+
+func TestManifestDeclaresTheSourceIssueProvider(t *testing.T) {
+	raw, err := os.ReadFile("../manifest.yaml")
+	require.NoError(t, err)
+	manifest := string(raw)
+	assert.Regexp(t, regexp.MustCompile(`(?m)^source_issue_providers: \["`+windshiftProviderID+`"\]$`), manifest)
+	assert.Regexp(t, regexp.MustCompile(`(?m)^\s+api_read: \[[^\]]*"source_issues"[^\]]*\]$`), manifest)
+	assert.Regexp(t, regexp.MustCompile(`(?m)^min_kandev_version: "0\.10[6-9]\.\d+"$`), manifest, "providers need Kandev 0.106.0")
 }

@@ -604,7 +604,8 @@ func TestImportIsGoneAndTasksAreNotWritten(t *testing.T) {
 	require.NoError(t, err)
 	manifest := string(raw)
 	assert.NotContains(t, manifest, `key: "items.import"`)
-	assert.NotContains(t, manifest, "api_write", "the native dialog creates tasks; the plugin only links them")
+	assert.Regexp(t, regexp.MustCompile(`(?m)^\s+api_write: \["source_issues"\]$`), manifest,
+		"the native dialog creates tasks; the plugin only links them in Kandev's source-issue contract")
 	assert.Regexp(t, regexp.MustCompile(`(?m)^\s+user_state: true$`), manifest, "host.storage needs the user_state capability")
 	_, ok := newWindshiftPlugin().actions()["items.import"]
 	assert.False(t, ok)
