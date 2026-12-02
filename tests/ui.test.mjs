@@ -1227,3 +1227,57 @@ test("the preset editor waits for the stored presets, so early edits are not los
   await settle();
   assert.equal(field(root, "Preset 1 name").props.value, "Stored");
 });
+
+function timeSourceSelect(root) {
+  return root.find((n) => n.type === "select" && n.props.id === "windshift-time-source");
+}
+
+test("agent turns can be chosen and shows why it is unavailable", async () => {
+  const unavailable = { ...savedSettings, turns: { available: false, reason: "Allow the Windshift plugin to read session turn timing (host.v2.read:session_turns)." } };
+  const { host, calls } = fakeHost({
+    "settings.get": unavailable,
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+    "settings.save": (input) => ({ ...unavailable, settings: input.body.settings }),
+  });
+  const Settings = bundle.makeSettingsPage(host);
+  const root = (await render(React.createElement(Settings, { workspaceId: "ws-a" }))).root;
+
+  const turnsOption = timeSourceSelect(root).findAll((n) => n.type === "option" && n.props.value === "turns")[0];
+  assert.equal(turnsOption.props.disabled, undefined, "agent turns is selectable");
+  assert.ok(!textOf(root).includes("host.v2.read:session_turns"), "no warning while sessions is chosen");
+
+  await act(async () => timeSourceSelect(root).props.onChange({ target: { value: "turns" } }));
+  assert.ok(textOf(root).includes("host.v2.read:session_turns"), "the reason is shown");
+  assert.ok(textOf(root).includes("Sessions are used until then"));
+
+  await act(async () => root.find((n) => n.type === "button" && textOf(n) === "Save").props.onClick());
+  await settle();
+  assert.equal(calls.find((c) => c.key === "settings.save").body.settings.time_source, "turns");
+});
+
+test("a new workspace starts on the time source the backend suggests", async () => {
+  const { host } = fakeHost({
+    "settings.get": { configured: false, enabled: true, token_set: false, settings: { ...savedSettings.settings, time_source: "turns" }, turns: { available: true } },
+  });
+  const Settings = bundle.makeSettingsPage(host);
+  const root = (await render(React.createElement(Settings, { workspaceId: "ws-a" }))).root;
+  assert.equal(timeSourceSelect(root).props.value, "turns");
+  assert.equal(root.find((n) => n.type === "input" && n.props.id === "windshift-url").props.value, "", "the rest stays blank");
+});
+
+test("the task panel warns when booking falls back to sessions", async () => {
+  const link = { item_id: 42, item_key: "WEB-12", item_title: "Fix login", item_url: "https://w/42" };
+  const { host, toasts } = fakeHost({
+    "task.get": { link, time_source: "turns", turns: { available: false, reason: "Agent turns need Kandev 0.106.0 or later." } },
+    "task.book": { minutes: 30, entries: [], source: "sessions", warning: "Booked session time instead of agent turns. Agent turns need Kandev 0.106.0 or later." },
+  });
+  const Panel = bundle.makeTaskPanel(host);
+  const root = (await render(React.createElement(Panel, { taskId: "task-1", panelId: "p" }))).root;
+  assert.ok(textOf(root).includes("Agent turns need Kandev 0.106.0 or later."));
+
+  await act(async () => button(root, "Book agent time").props.onClick());
+  await settle();
+  assert.deepEqual(toasts.map((t) => t[0]), ["success", "error"]);
+  assert.ok(toasts[1][1].includes("Booked session time instead of agent turns"));
+});

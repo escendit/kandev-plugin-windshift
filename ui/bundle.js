@@ -566,7 +566,9 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
         setLoaded(result);
         store.set(workspaceId, result.enabled === true);
         const base = defaultDraft(browserTimezone());
-        setDraft(result.configured ? { ...base, ...result.settings } : base);
+        // A new workspace keeps the blank defaults, except the time source
+        // the backend suggests (Agent turns once it is available).
+        setDraft(result.configured ? { ...base, ...result.settings } : { ...base, time_source: result.settings?.time_source || base.time_source });
         // A disabled workspace makes no Windshift lookups.
         if (result.configured && result.enabled) loadLookups();
       },
@@ -697,17 +699,21 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
   }
 
   function TimeSection({ state }) {
-    const { draft, setDraft, lookups } = state;
+    const { draft, setDraft, lookups, loaded } = state;
+    const turns = (loaded && loaded.turns) || { available: false };
     const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
     const projectOptions = [{ value: 0, label: "Use the item's time project" }].concat(lookups.projects.map((p) => ({ value: p.id, label: p.name })));
     return h(
       "div",
       { className: "grid gap-4" },
-      h(Field, { id: "windshift-time-source", label: "Time source", hint: "Agent turns exclude idle time but need a Kandev update that exposes turn timing to plugins." },
+      h(Field, { id: "windshift-time-source", label: "Time source", hint: "Agent turns book each turn's running time and leave out the gaps between turns. Waits for approval inside a turn are counted." },
         h(Select, { id: "windshift-time-source", value: draft.time_source, onChange: set("time_source"), options: [
           { value: "sessions", label: "Sessions (start to end)" },
-          { value: "turns", label: "Agent turns (not available yet)", disabled: true },
+          { value: "turns", label: "Agent turns (active time only)" },
         ] })),
+      draft.time_source === "turns" && !turns.available
+        ? h("p", { className: "text-xs text-amber-600" }, `${turns.reason || "Agent turns are not available."} Sessions are used until then.`)
+        : null,
       h(Toggle, { id: "windshift-rounding", label: "Round booked time", hint: "Rounding applies to each task's total. The difference goes on the last day.", checked: draft.rounding_enabled, onChange: set("rounding_enabled") }),
       h("div", { className: "grid grid-cols-2 gap-4" },
         h(Field, { id: "windshift-increment", label: "Increment" },
@@ -1356,13 +1362,15 @@ export function makeTaskPanel(host) {
     );
   }
 
-  function LinkedView({ taskId, link, item, onUnlinked, onClosed }) {
+  function LinkedView({ taskId, link, item, turns, onUnlinked, onClosed }) {
     const action = useAction(host);
     const [closing, setClosing] = host.React.useState(false);
     async function book() {
       const result = await action.run("task.book", { taskId });
       if (!result) return;
       host.toast?.success?.(result.minutes > 0 ? `Booked ${formatMinutes(result.minutes)} on ${link.item_key}` : "No new agent time to book");
+      // Booking fell back to sessions: say so, so the difference is noticed.
+      if (result.warning) host.toast?.error?.(result.warning);
     }
     async function unlink() {
       const result = await action.run("task.unlink", { taskId });
@@ -1376,6 +1384,9 @@ export function makeTaskPanel(host) {
         h("a", { href: link.item_url, target: "_blank", rel: "noopener noreferrer", className: "font-medium hover:underline" }, link.item_title),
         item ? h(StatusBadge, { name: item.status_name, color: item.status_color, className: "ml-2" }) : null,
         item ? h(StatusBadge, { name: item.priority_name, color: item.priority_color, className: "ml-1" }) : null),
+      turns && !turns.available
+        ? h("p", { className: "text-xs text-amber-600" }, `${turns.reason || "Agent turns are not available."} Booking uses session time.`)
+        : null,
       action.error ? h(ErrorBox, { message: action.error }) : null,
       closing
         ? h(CloseForm, { taskId, link, onCancel: () => setClosing(false), onDone: (msg) => { setClosing(false); host.toast?.success?.(msg); onClosed?.(); } })
@@ -1428,7 +1439,7 @@ export function makeTaskPanel(host) {
     if (!state) return h("p", { className: "p-3 text-sm" }, "Loading…");
     // Windshift was turned off for the task's workspace: show nothing.
     if (state.enabled === false) return null;
-    if (state.link) return h("div", { className: "p-3" }, h(LinkedView, { taskId, link: state.link, item: state.item, onClosed: refreshStatus, onUnlinked: () => { statusSeq.current++; setState((prev) => ({ ...prev, link: null, item: null })); } }));
+    if (state.link) return h("div", { className: "p-3" }, h(LinkedView, { taskId, link: state.link, item: state.item, turns: state.turns, onClosed: refreshStatus, onUnlinked: () => { statusSeq.current++; setState((prev) => ({ ...prev, link: null, item: null })); } }));
     return h(
       "div",
       { className: "grid gap-3 p-3" },
