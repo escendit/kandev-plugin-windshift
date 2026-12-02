@@ -113,7 +113,20 @@ changes status.
    - Reopen the task, run another session, complete it again: only the new
      session is booked and no second completion comment is posted for the
      first completion.
-6. **Long parallel days** (if practical)
+6. **Agent turns time source**
+   - Before granting `host.v2.read:session_turns`, choose *Agent turns*: the
+     settings page and the task panel say the grant is missing. **Book agent
+     time** books session time and warns that sessions were used.
+   - Grant the plugin session turn timing for the workspace. On a new task, run
+     two short agent turns with a long pause (several minutes) between them,
+     then **Book agent time**: only the two turns' running time is booked, not
+     the pause.
+   - Book again: "No new agent time to book". Run another turn and book: only
+     the new turn is booked.
+   - Switch the workspace to *Sessions* and book: the sessions whose turns were
+     booked are not booked again.
+   - A brand-new workspace's settings page preselects *Agent turns*.
+7. **Long parallel days** (if practical)
    - More than 24h of parallel sessions on one day give one worklog per session
      at its own start time, all within that day, and Windshift accepts them.
 
