@@ -325,25 +325,36 @@ func sessionSetKey(ids []string) string {
 }
 
 func (s *CompletionService) unbookedIntervals(ctx context.Context, tc *taskContext, openEnd time.Time) ([]Interval, []string, error) {
+	sessions, err := s.taskSessions(ctx, tc.taskID)
+	if err != nil {
+		return nil, nil, err
+	}
 	var intervals []Interval
 	var ids []string
+	for _, sess := range sessions {
+		if tc.ledger.SessionBooked(sess.ID) {
+			continue
+		}
+		if iv, ok := sessionInterval(sess, openEnd); ok {
+			intervals = append(intervals, iv)
+			ids = append(ids, sess.ID)
+		}
+	}
+	return intervals, ids, nil
+}
+
+// taskSessions lists all of a task's sessions.
+func (s *CompletionService) taskSessions(ctx context.Context, taskID string) ([]pluginsdk.Session, error) {
+	var all []pluginsdk.Session
 	page := pluginsdk.Page{Limit: sessionPageLimit}
 	for {
-		sessions, info, err := s.Store.Host.Sessions().List(ctx, pluginsdk.SessionFilter{TaskIDs: []string{tc.taskID}}, page)
+		sessions, info, err := s.Store.Host.Sessions().List(ctx, pluginsdk.SessionFilter{TaskIDs: []string{taskID}}, page)
 		if err != nil {
-			return nil, nil, fmt.Errorf("reading Kandev sessions: %w", err)
+			return nil, fmt.Errorf("reading Kandev sessions: %w", err)
 		}
-		for _, sess := range sessions {
-			if tc.ledger.SessionBooked(sess.ID) {
-				continue
-			}
-			if iv, ok := sessionInterval(sess, openEnd); ok {
-				intervals = append(intervals, iv)
-				ids = append(ids, sess.ID)
-			}
-		}
+		all = append(all, sessions...)
 		if info == nil || !info.HasMore || info.NextCursor == "" {
-			return intervals, ids, nil
+			return all, nil
 		}
 		page.Cursor = info.NextCursor
 	}
@@ -352,13 +363,19 @@ func (s *CompletionService) unbookedIntervals(ctx context.Context, tc *taskConte
 // sessionInterval is a session's work span. A session that has not ended
 // uses openEnd, or is skipped when openEnd is zero.
 func sessionInterval(sess pluginsdk.Session, openEnd time.Time) (Interval, bool) {
-	start, err := time.Parse(time.RFC3339Nano, sess.StartedAt)
+	return spanInterval(sess.StartedAt, sess.EndedAt, openEnd)
+}
+
+// spanInterval parses a start and an optional end. A missing end uses
+// openEnd; spans that cannot be parsed or have no length are skipped.
+func spanInterval(startedAt string, endedAt *string, openEnd time.Time) (Interval, bool) {
+	start, err := time.Parse(time.RFC3339Nano, startedAt)
 	if err != nil {
 		return Interval{}, false
 	}
 	end := openEnd
-	if sess.EndedAt != nil {
-		parsed, err := time.Parse(time.RFC3339Nano, *sess.EndedAt)
+	if endedAt != nil {
+		parsed, err := time.Parse(time.RFC3339Nano, *endedAt)
 		if err != nil {
 			return Interval{}, false
 		}

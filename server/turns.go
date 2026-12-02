@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 	"google.golang.org/grpc/codes"
@@ -63,4 +64,83 @@ func turnsAvailability(ctx context.Context, host pluginsdk.Host, workspaceID str
 		}
 	}
 	return turnsStatus{Reason: olderKandevReason}
+}
+
+// turnPageLimit is the largest page the Host serves.
+const turnPageLimit = 200
+
+// unbookedTurnIntervals returns the task's agent turns that are not booked
+// yet. Turns of sessions already booked through the Sessions source are
+// skipped. A turn still running ends at openEnd, or is skipped when openEnd
+// is zero. When the task has too many turns for one Host snapshot, turns are
+// read one session at a time.
+func (s *CompletionService) unbookedTurnIntervals(ctx context.Context, tc *taskContext, openEnd time.Time) ([]Interval, []bookedTurn, error) {
+	reader, ok := pluginsdk.HostSessionTurns(s.Store.Host)
+	if !ok {
+		return nil, nil, status.Error(codes.Unimplemented, olderKandevReason)
+	}
+	query := pluginsdk.SessionTurnQuery{RequestID: "windshift-book-" + tc.taskID, WorkspaceID: tc.workspaceID, TaskID: tc.taskID}
+	observed, err := listTurns(ctx, reader, query)
+	if status.Code(err) == codes.ResourceExhausted {
+		observed, err = s.listTurnsPerSession(ctx, reader, tc)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var intervals []Interval
+	var turns []bookedTurn
+	for _, t := range observed {
+		if tc.ledger.TurnBooked(t.TurnID) || tc.ledger.SessionBooked(t.SessionID) {
+			continue
+		}
+		if iv, ok := turnInterval(t, openEnd); ok {
+			intervals = append(intervals, iv)
+			turns = append(turns, bookedTurn{TurnID: t.TurnID, SessionID: t.SessionID})
+		}
+	}
+	return intervals, turns, nil
+}
+
+func (s *CompletionService) listTurnsPerSession(ctx context.Context, reader pluginsdk.SessionTurnReader, tc *taskContext) ([]pluginsdk.SessionTurnObservation, error) {
+	sessions, err := s.taskSessions(ctx, tc.taskID)
+	if err != nil {
+		return nil, err
+	}
+	var all []pluginsdk.SessionTurnObservation
+	for _, sess := range sessions {
+		if tc.ledger.SessionBooked(sess.ID) {
+			continue
+		}
+		query := pluginsdk.SessionTurnQuery{RequestID: "windshift-book-" + tc.taskID + "-" + sess.ID, WorkspaceID: tc.workspaceID, SessionID: sess.ID}
+		turns, err := listTurns(ctx, reader, query)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, turns...)
+	}
+	return all, nil
+}
+
+// listTurns reads every page of one snapshot.
+func listTurns(ctx context.Context, reader pluginsdk.SessionTurnReader, query pluginsdk.SessionTurnQuery) ([]pluginsdk.SessionTurnObservation, error) {
+	query.Page = pluginsdk.ExactReadPage{Limit: turnPageLimit}
+	var all []pluginsdk.SessionTurnObservation
+	for {
+		page, err := reader.ListSessionTurns(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page.Items...)
+		if !page.PageInfo.HasMore || page.PageInfo.NextCursor == "" {
+			return all, nil
+		}
+		query.Page.Cursor = page.PageInfo.NextCursor
+		query.Page.SnapshotVersion = page.PageInfo.SnapshotVersion
+	}
+}
+
+// turnInterval is a turn's running time. A turn still running uses openEnd,
+// or is skipped when openEnd is zero.
+func turnInterval(t pluginsdk.SessionTurnObservation, openEnd time.Time) (Interval, bool) {
+	return spanInterval(t.StartedAt, t.CompletedAt, openEnd)
 }
