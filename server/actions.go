@@ -184,6 +184,7 @@ func (p *windshiftPlugin) settingsGet(ctx context.Context, actx pluginsdk.Verifi
 	return map[string]any{
 		"configured": found && token != "", "token_set": token != "", "enabled": enabled,
 		"settings": settings, "health": h, "turns": turns,
+		"source_issues": sourceIssuesAvailability(ctx, p.Host(), actx.WorkspaceID),
 	}, nil
 }
 

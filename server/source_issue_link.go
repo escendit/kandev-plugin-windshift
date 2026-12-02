@@ -35,7 +35,7 @@ const (
 	hostLinkOlderKandevReason = "Linking tasks to Windshift items in Kandev needs Kandev 0.106.0 or later."
 	hostLinkPermissionReason  = "Allow the Windshift plugin to link tasks (" + sourceIssuesWriteGrant + ") and read them (" +
 		sourceIssuesReadGrant + ") in this workspace's plugin permissions, so other Kandev features can use the linked item."
-	hostLinkReadReason     = "Linked in Kandev. Allow the Windshift plugin to read linked items (" + sourceIssuesReadGrant + ") so other Kandev features can use it."
+	hostLinkReadReason     = "Allow the Windshift plugin to read linked items (" + sourceIssuesReadGrant + ") in this workspace's plugin permissions, so other Kandev features can use them."
 	hostLinkConflictReason = "Kandev already has a source issue for this task (another Windshift item, or a Jira or Linear issue) and keeps it. The Windshift panel still uses this link."
 )
 
@@ -160,4 +160,34 @@ func capabilityOperation(ctx context.Context, host pluginsdk.Host, workspaceID, 
 		}
 	}
 	return caps, nil, nil
+}
+
+// sourceIssuesStatus reports whether Kandev can link this workspace's tasks
+// to Windshift items and use them as source issues, and why not.
+type sourceIssuesStatus struct {
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+func sourceIssuesAvailability(ctx context.Context, host pluginsdk.Host, workspaceID string) sourceIssuesStatus {
+	if _, ok := pluginsdk.HostSourceIssueLink(host); !ok {
+		return sourceIssuesStatus{Reason: hostLinkOlderKandevReason}
+	}
+	_, write, err := capabilityOperation(ctx, host, workspaceID, sourceIssueLinkMethod)
+	if err == nil && write == nil || errors.Is(err, errNoCapabilityContext) {
+		return sourceIssuesStatus{Reason: hostLinkOlderKandevReason}
+	}
+	if err != nil {
+		return sourceIssuesStatus{Reason: "Kandev could not report whether linking is allowed: " + err.Error()}
+	}
+	if !write.Supported {
+		return sourceIssuesStatus{Reason: fmt.Sprintf("This Kandev server cannot link tasks to source issues (%s).", write.UnavailableReason)}
+	}
+	if !write.Authorized {
+		return sourceIssuesStatus{Reason: hostLinkPermissionReason}
+	}
+	if _, read, err := capabilityOperation(ctx, host, workspaceID, sourceIssueReadMethod); err == nil && read != nil && !read.Authorized {
+		return sourceIssuesStatus{Reason: hostLinkReadReason}
+	}
+	return sourceIssuesStatus{Available: true}
 }

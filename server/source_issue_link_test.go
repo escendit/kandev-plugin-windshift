@@ -173,3 +173,31 @@ func TestManifestDeclaresTheSourceIssueProvider(t *testing.T) {
 	assert.Regexp(t, regexp.MustCompile(`(?m)^\s+api_read: \[[^\]]*"source_issues"[^\]]*\]$`), manifest)
 	assert.Regexp(t, regexp.MustCompile(`(?m)^min_kandev_version: "0\.10[6-9]\.\d+"$`), manifest, "providers need Kandev 0.106.0")
 }
+
+func TestSettingsReportWhetherKandevCanUseLinkedItems(t *testing.T) {
+	cases := []struct {
+		name      string
+		links     linkSupport
+		available bool
+		reason    string
+	}{
+		{name: "older Kandev", reason: "Kandev 0.106.0"},
+		{name: "no grants", links: linkSupport{enabled: true}, reason: sourceIssuesWriteGrant},
+		{name: "read grant missing", links: linkSupport{enabled: true, writeGranted: true}, reason: sourceIssuesReadGrant},
+		{name: "both grants", links: linkSupport{enabled: true, writeGranted: true, readGranted: true}, available: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLinkFixture(t)
+			f.host.links = tc.links
+			status, out := f.invoke(t, "settings.get", "ws-a", "", nil)
+			require.Equal(t, 200, status, out)
+			got, ok := out["source_issues"].(map[string]any)
+			require.True(t, ok, "settings.get reports source_issues: %v", out)
+			assert.Equal(t, tc.available, got["available"])
+			if tc.reason != "" {
+				assert.Contains(t, got["reason"], tc.reason)
+			}
+		})
+	}
+}
