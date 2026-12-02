@@ -61,8 +61,15 @@ func (p *windshiftPlugin) ensureHostLink(ctx context.Context, workspaceID, taskI
 	defer p.taskLocks.lock(taskID)()
 	store := p.store()
 	link, found, err := store.Link(ctx, taskID)
-	if err != nil || !found || link.WorkspaceID != workspaceID || link.HostLink.settled(link.ItemID) {
+	if err != nil || !found || link.HostLink.settled(link.ItemID) {
 		return link, found && err == nil
+	}
+	// Kandev keeps a task's first link for good, so a stale link (another
+	// Kandev workspace, or a Windshift instance or workspace no longer
+	// configured) must never become it.
+	settings, _, err := store.LoadSettings(ctx, workspaceID)
+	if err != nil || !link.MatchesSettings(workspaceID, settings) {
+		return link, true
 	}
 	outcome := p.linkInKandev(ctx, workspaceID, taskID, link)
 	link.HostLink = &outcome

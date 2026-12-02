@@ -76,6 +76,19 @@ func TestTaskGetLinksTasksLinkedBeforeTheUpgrade(t *testing.T) {
 	assert.Equal(t, hostLinkLinked, link.HostLink.Status, "the outcome is saved")
 }
 
+func TestStaleLinksAreNeverLinkedInKandev(t *testing.T) {
+	f := newLinkFixture(t)
+	// Saved against a Windshift instance the workspace no longer uses.
+	require.NoError(t, f.plugin.store().SaveLink(context.Background(), "task-1", TaskLink{
+		WorkspaceID: "ws-a", BaseURL: "https://old-windshift.example.com", WindshiftWorkspaceID: 7,
+		ItemID: 42, ItemKey: "WEB-12",
+	}))
+	status, out := f.invoke(t, "task.get", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status, out)
+	assert.Nil(t, out["link"])
+	assert.Empty(t, f.host.links.commands, "Kandev keeps a first link for good, so a stale one is never sent")
+}
+
 func TestHostLinkOutcomes(t *testing.T) {
 	cases := []struct {
 		name    string

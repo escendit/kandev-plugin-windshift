@@ -281,7 +281,9 @@ func (p *windshiftPlugin) taskGet(ctx context.Context, actx pluginsdk.VerifiedAc
 	}
 	if found && !link.HostLink.settled(link.ItemID) {
 		// Tasks linked before the Kandev link existed get it here.
-		link, _ = p.ensureHostLink(ctx, actx.WorkspaceID, actx.TaskID)
+		if linked, ok := p.ensureHostLink(ctx, actx.WorkspaceID, actx.TaskID); ok {
+			link = linked
+		}
 	}
 	settings, _, err := store.LoadSettings(ctx, actx.WorkspaceID)
 	if err != nil {
