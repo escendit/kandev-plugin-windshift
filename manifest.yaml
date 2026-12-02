@@ -11,9 +11,9 @@ author: "escendit"
 repo_url: "https://github.com/escendit/kandev-plugin-windshift"
 categories: ["connector", "automation"]
 
-# SDK 0.1.0 declares the SDK-wide host floor 0.99.0 (also required for
-# admin-access actions, which need 0.91.1 or later).
-min_kandev_version: "0.99.0"
+# SDK 0.6.0 declares the SDK-wide host floor 0.106.0, the first Kandev release
+# with session turn timing (api_read session_turns).
+min_kandev_version: "0.106.0"
 
 runtime:
   type: binary
@@ -31,13 +31,16 @@ runtime:
 #     last-used repositories.
 #   secrets: one Windshift API token per workspace.
 #   api_read tasks/sessions: task titles and session times for booking.
+#   api_read session_turns: agent turn times for the "Agent turns" time
+#     source. Reads also need the workspace grant host.v2.read:session_turns;
+#     without it booking falls back to session times.
 #   (no task writes: Kandev's own create-task dialog creates tasks.)
 capabilities:
   events: ["task.state_changed"]
   state: true
   user_state: true
   secrets: true
-  api_read: ["tasks", "sessions"]
+  api_read: ["tasks", "sessions", "session_turns"]
 
 # Authenticated browser actions. Kandev verifies the caller and the
 # workspace/task selectors before HandleAction runs. Changing credentials is
