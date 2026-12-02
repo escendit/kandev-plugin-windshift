@@ -20,8 +20,9 @@ type TimeSource string
 const (
 	// TimeSourceSessions sums agent session start-to-end spans.
 	TimeSourceSessions TimeSource = "sessions"
-	// TimeSourceTurns sums agent turn durations. It needs Kandev to expose
-	// per-turn timing to plugins and is rejected until then.
+	// TimeSourceTurns sums agent turn durations, leaving out the gaps between
+	// turns. It needs Kandev 0.106.0 or later and the workspace grant
+	// host.v2.read:session_turns; without them booking uses sessions.
 	TimeSourceTurns TimeSource = "turns"
 )
 
@@ -77,9 +78,7 @@ func (s WorkspaceSettings) Validate() error {
 		return errors.New("choose a Windshift workspace")
 	}
 	switch s.TimeSource {
-	case TimeSourceSessions:
-	case TimeSourceTurns:
-		return errors.New("the agent-turns time source needs Kandev to expose turn timing to plugins; use sessions for now")
+	case TimeSourceSessions, TimeSourceTurns:
 	default:
 		return fmt.Errorf("unknown time source %q", s.TimeSource)
 	}

@@ -41,7 +41,6 @@ func TestSettingsValidation(t *testing.T) {
 		"empty query":       func(s *WorkspaceSettings) { s.BaseURL = "https://windshift.example.com/?" },
 		"empty fragment":    func(s *WorkspaceSettings) { s.BaseURL = "https://windshift.example.com#" },
 		"credentials":       func(s *WorkspaceSettings) { s.BaseURL = "https://u:p@windshift.example.com" },
-		"turns not yet":     func(s *WorkspaceSettings) { s.TimeSource = TimeSourceTurns },
 		"unknown source":    func(s *WorkspaceSettings) { s.TimeSource = "guess" },
 	}
 	for name, mutate := range cases {
@@ -51,6 +50,10 @@ func TestSettingsValidation(t *testing.T) {
 			assert.Error(t, s.Validate())
 		})
 	}
+
+	turns := validSettings()
+	turns.TimeSource = TimeSourceTurns
+	assert.NoError(t, turns.Validate(), "agent turns is a valid time source")
 
 	local := validSettings()
 	local.BaseURL = "http://localhost:8080"
