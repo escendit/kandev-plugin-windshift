@@ -252,3 +252,33 @@ func TestClientBrowseLookups(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &User{ID: 5, Name: "Ada Lovelace", AvatarURL: "/a/5.png"}, me)
 }
+
+func TestClientListSCMLinks(t *testing.T) {
+	client, calls := fakeWindshift(t, map[string]func(http.ResponseWriter){
+		"GET /rest/api/v2/items/42/scm-links": reply(200, `{"data":[{"id":1,"item_id":42,"workspace_repository_id":3,
+			"link_type":"pull_request","external_id":"17","external_url":"https://github.com/acme/web/pull/17",
+			"title":"Fix login","state":"open","repository_name":"acme/web","repository_url":"https://github.com/acme/web",
+			"provider_type":"github","created_at":"2026-11-30T10:00:00Z","updated_at":"2026-12-01T10:00:00Z"}]}`),
+		"GET /rest/api/v2/items/43/scm-links": reply(200, `{"data":[]}`),
+	})
+	links, err := client.ListSCMLinks(context.Background(), 42)
+	require.NoError(t, err)
+	require.Len(t, *calls, 1)
+	assert.Equal(t, "Bearer crw_test", (*calls)[0].Auth)
+	assert.Equal(t, []SCMLink{{
+		ID: 1, ItemID: 42, WorkspaceRepositoryID: 3, LinkType: "pull_request", ExternalID: "17",
+		ExternalURL: "https://github.com/acme/web/pull/17", Title: "Fix login", State: "open",
+		RepositoryName: "acme/web", RepositoryURL: "https://github.com/acme/web", ProviderType: "github",
+		CreatedAt: "2026-11-30T10:00:00Z", UpdatedAt: "2026-12-01T10:00:00Z",
+	}}, links)
+
+	empty, err := client.ListSCMLinks(context.Background(), 43)
+	require.NoError(t, err)
+	assert.NotNil(t, empty, "no links is an empty list, not nil")
+	assert.Empty(t, empty)
+
+	_, err = client.ListSCMLinks(context.Background(), 44)
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr, "older Windshift has no scm-links route")
+	assert.Equal(t, http.StatusNotFound, apiErr.Status)
+}

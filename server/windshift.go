@@ -562,3 +562,34 @@ func (c *WindshiftClient) CurrentUser(ctx context.Context) (*User, error) {
 	u := out.Data.user()
 	return &u, nil
 }
+
+// SCMLink is one entry of an item's Development section: a branch, pull
+// request or commit Windshift detected for the item. ExternalID is the
+// branch name, the pull request number or the commit SHA. Windshift added
+// the route after 0.9.6; older instances answer 404.
+type SCMLink struct {
+	ID                    int    `json:"id"`
+	ItemID                int    `json:"item_id"`
+	WorkspaceRepositoryID int    `json:"workspace_repository_id"`
+	LinkType              string `json:"link_type"`
+	ExternalID            string `json:"external_id"`
+	ExternalURL           string `json:"external_url"`
+	Title                 string `json:"title"`
+	State                 string `json:"state"`
+	RepositoryName        string `json:"repository_name"`
+	RepositoryURL         string `json:"repository_url"`
+	ProviderType          string `json:"provider_type"`
+	CreatedAt             string `json:"created_at"`
+	UpdatedAt             string `json:"updated_at"`
+}
+
+// ListSCMLinks reads an item's SCM links.
+func (c *WindshiftClient) ListSCMLinks(ctx context.Context, itemID int) ([]SCMLink, error) {
+	var out struct {
+		Data []SCMLink `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/items/%d/scm-links", itemID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return nonNil(out.Data), nil
+}

@@ -29,10 +29,29 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
     after choosing one or more repositories, the branch, the agent and the
     executor.
   - The created task is linked to the item, as if linked from the task panel.
-  - The repositories and base branches you chose last time are preselected
-    for the next item of the same Windshift workspace, first by item type.
-    This is kept per user. Kandev itself remembers your last agent and
-    executor.
+  - Repositories and the branch come from the item's Windshift
+    **Development** section (its linked branches, pull requests and commits)
+    when it has one:
+    - every linked repository that is in the Kandev workspace is preselected,
+      matched by its remote URL (https, ssh or `git@host:owner/repo`) or its
+      provider host, owner and name;
+    - the branch is the most recently linked branch of that repository,
+      unless its pull requests are all merged or closed. Windshift does not
+      record a pull request's own branch;
+    - when no linked repository is in the workspace, the most recently active
+      one is offered by its URL instead;
+    - the linked pull requests, branches and commits are listed in the
+      prompt, below it or wherever a preset puts `{{development}}`.
+
+    This needs a Windshift release newer than 0.9.6 (the
+    `/rest/api/v2/items/{id}/scm-links` route). With an older Windshift, or
+    when reading the links fails, the dialog works as below.
+  - Otherwise, the repositories and base branches you chose last time are
+    preselected for the next item of the same Windshift workspace, first by
+    item type. A linked repository without a usable branch also gets its
+    remembered one. This is kept per user. Kandev itself remembers your last
+    agent and executor.
+  - Everything preselected can be changed in the dialog.
   - Search by item key (`WEB-12`), key prefix (`WEB-1`), title or text.
   - Browse the configured Windshift workspace, another one, or **All
     workspaces**. Only items of the configured workspace can start or be
@@ -48,8 +67,9 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
 - **Task presets**: under **Settings > Integrations > Windshift > Task presets**
   each user edits their own presets (name, hint, icon and prompt), adds,
   removes and reorders them, or resets them to the defaults. They apply in every
-  workspace. Prompts can use `{{key}}`, `{{title}}`, `{{url}}` and
-  `{{description}}`; unknown placeholders are left as they are.
+  workspace. Prompts can use `{{key}}`, `{{title}}`, `{{url}}`,
+  `{{description}}` and `{{development}}`; unknown placeholders are left as
+  they are.
 - **Task panel**: link a task to an item, close the item (optional comment,
   allowed statuses only), book agent time, or unlink. Retrying a close that
   failed after its comment was posted does not post the comment again.

@@ -51,7 +51,7 @@ jobs:
           }
 
       - name: Check out main and release tags
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: plugin
           ref: main
@@ -69,7 +69,7 @@ jobs:
 
       - name: Check out packaging tools
         if: ${{ !inputs.dry_run }}
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: kdlbs/kandev
           path: plugin/.build/kandev-tooling
@@ -80,16 +80,16 @@ jobs:
 
       - name: Set up Go
         if: ${{ !inputs.dry_run }}
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: plugin/go.mod
           cache-dependency-path: plugin/go.sum
 
       - name: Set up Node
         if: ${{ !inputs.dry_run }}
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: plugin/package-lock.json
 
@@ -229,7 +229,7 @@ jobs:
       contents: write
     steps:
       - name: Check out release commit
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: plugin
           ref: ${{ github.event_name == 'push' && github.ref || needs.prepare.outputs.tag }}
@@ -244,7 +244,7 @@ jobs:
           echo "ref=$tooling_ref" >> "$GITHUB_OUTPUT"
 
       - name: Check out packaging tools
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: kdlbs/kandev
           path: plugin/.build/kandev-tooling
@@ -254,15 +254,15 @@ jobs:
             pluginsdk
 
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: plugin/go.mod
           cache-dependency-path: plugin/go.sum
 
       - name: Set up Node
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: plugin/package-lock.json
 
@@ -300,7 +300,7 @@ jobs:
           sha256sum "$PACKAGE_FILE" >> checksums.txt
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ steps.verify.outputs.tag }}
           files: |
