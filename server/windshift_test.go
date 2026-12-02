@@ -99,7 +99,9 @@ func TestClientTransitionsCommentAndWorklog(t *testing.T) {
 	}, transitions.Options)
 
 	require.NoError(t, client.Transition(ctx, 42, 9))
-	require.NoError(t, client.Comment(ctx, 42, "Shipped"))
+	commentID, err := client.Comment(ctx, 42, "Shipped")
+	require.NoError(t, err)
+	assert.Equal(t, 5, commentID)
 	id, err := client.CreateWorklog(ctx, WorklogRequest{
 		ProjectID: 4, ItemID: 42, Date: "2026-11-29", StartTime: "08:00", EndTime: "09:00",
 		DurationMinutes: 60, Timezone: "Europe/Zurich", Description: "Fix login",

@@ -6,10 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 	"google.golang.org/grpc/codes"
@@ -184,6 +187,169 @@ func apiErrorCode(api *APIError, fallback codes.Code) codes.Code {
 	}
 }
 
+// ApplySourceIssueProviderWriteback performs one comment, transition or
+// worklog that Kandev reserved. Kandev reports Unavailable and unknown codes
+// from a write as an uncertain outcome it never resends, so every failure
+// before the Windshift request uses a definite code instead.
 func (p *windshiftPlugin) ApplySourceIssueProviderWriteback(ctx context.Context, req *pluginsdk.SourceIssueProviderWritebackRequest) (*pluginsdk.SourceIssueProviderWritebackResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "todo")
+	if err := validateWriteback(req); err != nil {
+		return nil, err
+	}
+	taskID := req.GetContext().GetTaskId()
+	if taskID != "" {
+		// Serializes with the plugin's own close and book on this task.
+		defer p.taskLocks.lock(taskID)()
+	}
+	tc, err := p.providerTask(ctx, req.GetContext(), req.GetSourceId())
+	if err != nil {
+		return nil, beforeSend(err)
+	}
+	store := p.store()
+	if receipt, found, err := store.ProviderReceipt(ctx, taskID, req.GetOperationId()); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, "reading earlier receipts failed; read the issue again")
+	} else if found {
+		return &pluginsdk.SourceIssueProviderWritebackResponse{ReceiptId: receipt}, nil
+	}
+	issue, err := observeIssue(ctx, tc)
+	if err != nil {
+		return nil, beforeSend(providerReadErr(err))
+	}
+	if issue.revision != req.GetExpectedRevision() {
+		return nil, status.Error(codes.FailedPrecondition, "the Windshift item changed; read it again")
+	}
+	receipt, err := p.sendWriteback(ctx, issue, req)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.SaveProviderReceipt(ctx, taskID, req.GetOperationId(), receipt); err != nil {
+		// The write happened; Kandev records the receipt durably itself.
+		log.Printf("windshift: saving the receipt of %s on task %s failed: %v", req.GetOperation(), taskID, err)
+	}
+	return &pluginsdk.SourceIssueProviderWritebackResponse{ReceiptId: receipt}, nil
+}
+
+// validateWriteback checks the request alone, before anything is read.
+func validateWriteback(req *pluginsdk.SourceIssueProviderWritebackRequest) error {
+	if req.GetOperationId() == "" {
+		return status.Error(codes.InvalidArgument, "the request has no operation id")
+	}
+	if req.GetExpectedRevision() == "" {
+		return status.Error(codes.FailedPrecondition, "the request has no expected revision")
+	}
+	switch req.GetOperation() {
+	case sourceOpComment:
+		if strings.TrimSpace(req.GetBody()) == "" {
+			return status.Error(codes.InvalidArgument, "the comment is empty")
+		}
+	case sourceOpTransition:
+		if id, err := strconv.Atoi(req.GetTargetId()); err != nil || id <= 0 {
+			return status.Error(codes.InvalidArgument, "the target is not a Windshift status id")
+		}
+	case sourceOpWorklog:
+		if req.GetDurationSeconds() <= 0 {
+			return status.Error(codes.InvalidArgument, "the worklog has no duration")
+		}
+		if _, err := time.Parse(time.RFC3339Nano, req.GetStartedAt()); err != nil {
+			return status.Error(codes.InvalidArgument, "the worklog start is not an RFC 3339 time")
+		}
+	default:
+		return status.Error(codes.Unimplemented, "Windshift does not support this operation")
+	}
+	return nil
+}
+
+// beforeSend keeps a failure that happened before any Windshift write from
+// being reported as uncertain: the caller only needs to read again.
+func beforeSend(err error) error {
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Unknown, codes.Internal, codes.Canceled, codes.Aborted:
+		return status.Error(codes.FailedPrecondition, status.Convert(err).Message())
+	default:
+		return err
+	}
+}
+
+// sendWriteback performs the write and returns its receipt.
+func (p *windshiftPlugin) sendWriteback(ctx context.Context, issue *providerIssue, req *pluginsdk.SourceIssueProviderWritebackRequest) (string, error) {
+	tc := issue.tc
+	itemID := tc.link.ItemID
+	switch req.GetOperation() {
+	case sourceOpComment:
+		id, err := tc.client.Comment(ctx, itemID, strings.TrimSpace(req.GetBody()))
+		if err != nil {
+			return "", providerWriteErr(err)
+		}
+		if id > 0 {
+			return fmt.Sprintf("comment:%d", id), nil
+		}
+		return "comment:" + shortOperationID(req.GetOperationId()), nil
+	case sourceOpTransition:
+		statusID, _ := strconv.Atoi(req.GetTargetId())
+		if !slices.ContainsFunc(issue.transitions, func(o Transition) bool { return o.StatusID == statusID }) {
+			return "", status.Error(codes.InvalidArgument, "that status is not reachable from Kandev")
+		}
+		if err := tc.client.Transition(ctx, itemID, statusID); err != nil {
+			return "", providerWriteErr(err)
+		}
+		return fmt.Sprintf("transition:%d:%d:%s", itemID, statusID, shortOperationID(req.GetOperationId())), nil
+	default:
+		return p.sendWorklog(ctx, issue, req)
+	}
+}
+
+// maxWorklogReceipt keeps the receipt id well inside Kandev's bound.
+const maxWorklogReceipt = 200
+
+// sendWorklog books the work as one Windshift worklog per local calendar
+// day, in exact minutes (at least one).
+func (p *windshiftPlugin) sendWorklog(ctx context.Context, issue *providerIssue, req *pluginsdk.SourceIssueProviderWritebackRequest) (string, error) {
+	tc := issue.tc
+	if issue.projectID == 0 {
+		return "", status.Error(codes.Unimplemented, "the Windshift item has no time project")
+	}
+	loc, err := time.LoadLocation(tc.settings.Timezone)
+	if err != nil {
+		return "", status.Error(codes.FailedPrecondition, "the workspace timezone is invalid")
+	}
+	start, _ := time.Parse(time.RFC3339Nano, req.GetStartedAt())
+	duration := time.Duration(max(req.GetDurationSeconds(), 60)) * time.Second
+	entries := PlanWorklogs([]Interval{{Start: start, End: start.Add(duration)}}, loc, Rounding{})
+	description := strings.TrimSpace(req.GetComment())
+	if description == "" {
+		description = p.completion().taskTitle(ctx, tc)
+	}
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		id, err := tc.client.CreateWorklog(ctx, worklogRequest(entry, issue.projectID, tc.link.ItemID, tc.settings.Timezone, description))
+		if err != nil {
+			if len(ids) > 0 {
+				log.Printf("windshift: worklog on %s failed after creating %s: %v", tc.link.ItemKey, strings.Join(ids, ","), err)
+				return "", status.Error(codes.Unknown, "only part of the worklog was booked: "+err.Error())
+			}
+			return "", providerWriteErr(err)
+		}
+		ids = append(ids, strconv.Itoa(id))
+	}
+	receipt := "worklog:" + strings.Join(ids, ",")
+	if len(receipt) > maxWorklogReceipt {
+		receipt = fmt.Sprintf("worklog:%s+%d", ids[0], len(ids)-1)
+	}
+	return receipt, nil
+}
+
+// providerWriteErr maps a failed Windshift write: definite rejections keep
+// their meaning, everything else may have taken effect.
+func providerWriteErr(err error) error {
+	var api *APIError
+	if errors.As(err, &api) {
+		return status.Error(apiErrorCode(api, codes.Unknown), api.Error())
+	}
+	return status.Error(codes.Unknown, err.Error())
+}
+
+func shortOperationID(id string) string {
+	if len(id) > 32 {
+		return id[:32]
+	}
+	return id
 }

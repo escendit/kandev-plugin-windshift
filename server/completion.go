@@ -200,7 +200,8 @@ func (s *CompletionService) closeItem(ctx context.Context, tc *taskContext, stat
 	comment = strings.TrimSpace(comment)
 	if comment != "" {
 		err := s.step(ctx, tc, keys.Comment, func() error {
-			return tc.client.Comment(ctx, tc.link.ItemID, comment)
+			_, err := tc.client.Comment(ctx, tc.link.ItemID, comment)
+			return err
 		})
 		if err != nil {
 			return fmt.Errorf("posting the Windshift comment: %w", err)
@@ -297,10 +298,7 @@ func (s *CompletionService) bookTime(ctx context.Context, tc *taskContext, openE
 	if err != nil {
 		return result, err
 	}
-	description := tc.link.ItemTitle
-	if task, err := s.Store.Host.Tasks().Get(ctx, tc.taskID); err == nil && task.Title != "" {
-		description = task.Title
-	}
+	description := s.taskTitle(ctx, tc)
 	result.Entries = PlanWorklogs(work.intervals, loc, tc.settings.Rounding())
 	for i, entry := range result.Entries {
 		result.Minutes += entry.Minutes
@@ -318,6 +316,14 @@ func (s *CompletionService) bookTime(ctx context.Context, tc *taskContext, openE
 	tc.ledger.MarkSessionsBooked(work.sessionIDs)
 	tc.ledger.MarkTurnsBooked(work.turns)
 	return result, s.Store.SaveLedger(ctx, tc.taskID, tc.ledger)
+}
+
+// taskTitle describes worklogs: the Kandev task title, or else the item's.
+func (s *CompletionService) taskTitle(ctx context.Context, tc *taskContext) string {
+	if task, err := s.Store.Host.Tasks().Get(ctx, tc.taskID); err == nil && task.Title != "" {
+		return task.Title
+	}
+	return tc.link.ItemTitle
 }
 
 // unbookedWork is the agent time a booking covers: either sessions or turns.
