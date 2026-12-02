@@ -724,3 +724,61 @@ func TestSafeAvatarURL(t *testing.T) {
 		assert.Equal(t, want, safeAvatarURL(base, raw), raw)
 	}
 }
+
+func TestSettingsGetReportsAgentTurnsAvailability(t *testing.T) {
+	f := newActionFixture(t)
+
+	_, out := f.invoke(t, "settings.get", "ws-a", "", nil)
+	assert.Equal(t, "sessions", out["settings"].(map[string]any)["time_source"], "older Kandev: new workspaces start on sessions")
+	turns := out["turns"].(map[string]any)
+	assert.Equal(t, false, turns["available"])
+	assert.Contains(t, turns["reason"], "0.106.0")
+
+	f.host.turnSupport = turnSupport{enabled: true, supported: true}
+	_, out = f.invoke(t, "settings.get", "ws-a", "", nil)
+	assert.Equal(t, "sessions", out["settings"].(map[string]any)["time_source"], "no grant yet")
+	assert.Contains(t, out["turns"].(map[string]any)["reason"], sessionTurnsGrant)
+
+	f.host.turnSupport.authorized = true
+	_, out = f.invoke(t, "settings.get", "ws-a", "", nil)
+	assert.Equal(t, "turns", out["settings"].(map[string]any)["time_source"], "new workspaces default to agent turns when available")
+	assert.Equal(t, map[string]any{"available": true}, out["turns"])
+
+	f.configure(t, "ws-a") // saves time_source "sessions"
+	_, out = f.invoke(t, "settings.get", "ws-a", "", nil)
+	assert.Equal(t, "sessions", out["settings"].(map[string]any)["time_source"], "a saved choice is kept")
+}
+
+func TestTaskGetAndBookReportTheTimeSource(t *testing.T) {
+	f := newActionFixture(t)
+	body := settingsBody("crw_secret")
+	body["settings"].(map[string]any)["time_source"] = "turns"
+	status, out := f.invoke(t, "settings.save", "ws-a", "", body)
+	require.Equal(t, 200, status, out)
+	f.host.tasks["task-1"] = &pluginsdk.Task{ID: "task-1", WorkspaceID: "ws-a", Title: "Kandev: fix login"}
+	f.host.sessions = []pluginsdk.Session{session("s1", "task-1", "2026-11-29T08:00:00Z", "2026-11-29T08:20:00Z")}
+	status, out = f.invoke(t, "task.link", "ws-a", "task-1", map[string]any{"item_id": 42})
+	require.Equal(t, 200, status, out)
+
+	_, out = f.invoke(t, "task.get", "ws-a", "task-1", nil)
+	assert.Equal(t, "turns", out["time_source"])
+	assert.Equal(t, false, out["turns"].(map[string]any)["available"])
+
+	status, out = f.invoke(t, "task.book", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, "sessions", out["source"])
+	assert.Contains(t, out["warning"], "0.106.0")
+
+	f.host.turnSupport = turnSupport{enabled: true, supported: true, authorized: true, turns: []fakeTurn{
+		turn("t1", "task-1", "s2", "2026-11-29T10:00:00Z", "2026-11-29T10:05:00Z"),
+	}}
+	_, out = f.invoke(t, "task.get", "ws-a", "task-1", nil)
+	assert.Equal(t, map[string]any{"available": true}, out["turns"])
+	status, out = f.invoke(t, "task.book", "ws-a", "task-1", nil)
+	require.Equal(t, 200, status, out)
+	assert.Equal(t, "turns", out["source"])
+	assert.Nil(t, out["warning"])
+	_, out = f.invoke(t, "task.get", "ws-a", "task-1", nil)
+	assert.Equal(t, float64(1), out["booked_turns"])
+	assert.Equal(t, float64(1), out["booked_sessions"])
+}

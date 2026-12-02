@@ -288,10 +288,17 @@ func (p *windshiftPlugin) taskGet(ctx context.Context, actx pluginsdk.VerifiedAc
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	out := map[string]any{
 		"enabled": true, "link": link, "workspace_id": actx.WorkspaceID, "item": p.liveItemStatus(ctx, actx.WorkspaceID, link.ItemID),
-		"booked_sessions": len(ledger.BookedSessions), "worklogs": len(ledger.WorklogIDs),
-	}, nil
+		"booked_sessions": len(ledger.BookedSessions), "booked_turns": len(ledger.BookedTurns), "worklogs": len(ledger.WorklogIDs),
+		"time_source": settings.TimeSource,
+	}
+	// The panel warns when Agent turns is chosen but booking would use
+	// sessions.
+	if settings.TimeSource == TimeSourceTurns {
+		out["turns"] = turnsAvailability(ctx, p.Host(), actx.WorkspaceID)
+	}
+	return out, nil
 }
 
 // liveItemStatus reads the linked item's current status for the task panel.
