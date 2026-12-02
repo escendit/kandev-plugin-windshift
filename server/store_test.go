@@ -141,6 +141,25 @@ func TestStoreTaskLinkAndLedger(t *testing.T) {
 	assert.False(t, found)
 }
 
+func TestLedgerRecordsBookedTurnsAndTheirSessions(t *testing.T) {
+	store := Store{Host: newFakeHost(t)}
+	ctx := context.Background()
+
+	ledger, err := store.Ledger(ctx, "task-1")
+	require.NoError(t, err)
+	ledger.MarkTurnsBooked([]bookedTurn{{TurnID: "t1", SessionID: "s1"}, {TurnID: "t2", SessionID: "s1"}, {TurnID: "t1", SessionID: "s1"}})
+	require.NoError(t, store.SaveLedger(ctx, "task-1", ledger))
+
+	again, _ := store.Ledger(ctx, "task-1")
+	assert.True(t, again.TurnBooked("t1"))
+	assert.True(t, again.TurnBooked("t2"))
+	assert.False(t, again.TurnBooked("t3"))
+	assert.Equal(t, []string{"t1", "t2"}, again.BookedTurns)
+	assert.True(t, again.SessionHasBookedTurns("s1"))
+	assert.False(t, again.SessionHasBookedTurns("s2"))
+	assert.False(t, again.SessionBooked("s1"), "booking turns does not mark the whole session")
+}
+
 func TestLedgerBoundsProcessedEvents(t *testing.T) {
 	var l Ledger
 	for i := 0; i < maxProcessedEvents+10; i++ {

@@ -143,8 +143,13 @@ func (l TaskLink) MatchesSettings(workspaceID string, s WorkspaceSettings) bool 
 type Ledger struct {
 	ProcessedEvents []string `json:"processed_events"`
 	BookedSessions  []string `json:"booked_sessions"`
-	WorklogIDs      []int    `json:"worklog_ids"`
-	CompletedSteps  []string `json:"completed_steps"`
+	// BookedTurns lists agent turns booked by the Agent turns time source,
+	// and TurnSessions the sessions they belong to. Sessions mode skips
+	// those sessions so switching sources never books time twice.
+	BookedTurns    []string `json:"booked_turns,omitempty"`
+	TurnSessions   []string `json:"turn_sessions,omitempty"`
+	WorklogIDs     []int    `json:"worklog_ids"`
+	CompletedSteps []string `json:"completed_steps"`
 }
 
 // MarkStep records a finished side effect, keeping only recent steps.
@@ -182,6 +187,29 @@ func (l *Ledger) MarkSessionsBooked(sessionIDs []string) {
 	for _, id := range sessionIDs {
 		if !l.SessionBooked(id) {
 			l.BookedSessions = append(l.BookedSessions, id)
+		}
+	}
+}
+
+// bookedTurn is one agent turn and the session it ran in.
+type bookedTurn struct{ TurnID, SessionID string }
+
+// TurnBooked reports whether an agent turn's time was already booked.
+func (l *Ledger) TurnBooked(turnID string) bool { return slices.Contains(l.BookedTurns, turnID) }
+
+// SessionHasBookedTurns reports whether any of a session's turns were booked.
+func (l *Ledger) SessionHasBookedTurns(sessionID string) bool {
+	return slices.Contains(l.TurnSessions, sessionID)
+}
+
+// MarkTurnsBooked records booked turns and their sessions.
+func (l *Ledger) MarkTurnsBooked(turns []bookedTurn) {
+	for _, t := range turns {
+		if !l.TurnBooked(t.TurnID) {
+			l.BookedTurns = append(l.BookedTurns, t.TurnID)
+		}
+		if !l.SessionHasBookedTurns(t.SessionID) {
+			l.TurnSessions = append(l.TurnSessions, t.SessionID)
 		}
 	}
 }
