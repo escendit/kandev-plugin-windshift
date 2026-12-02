@@ -86,5 +86,25 @@ func (p *windshiftPlugin) OnEvent(ctx context.Context, e *pluginsdk.Event) error
 		log.Printf("windshift: event %s (%s): %v", e.EventID, e.EventType, err)
 		return err
 	}
+	p.linkCompletedTask(ctx, e)
 	return nil
+}
+
+// linkCompletedTask links a completed task to its item in Kandev if that has
+// not happened yet. It never fails the event.
+func (p *windshiftPlugin) linkCompletedTask(ctx context.Context, e *pluginsdk.Event) {
+	if e.EventType != eventTaskStateChanged || payloadString(e.Payload, "new_state") != taskStateCompleted {
+		return
+	}
+	taskID, workspaceID := payloadString(e.Payload, "task_id"), payloadString(e.Payload, "workspace_id")
+	if workspaceID == "" {
+		workspaceID = e.WorkspaceID
+	}
+	if taskID == "" || workspaceID == "" {
+		return
+	}
+	if enabled, err := p.store().Enabled(ctx, workspaceID); err != nil || !enabled {
+		return
+	}
+	p.ensureHostLink(ctx, workspaceID, taskID)
 }

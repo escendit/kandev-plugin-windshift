@@ -279,6 +279,12 @@ func (p *windshiftPlugin) taskGet(ctx context.Context, actx pluginsdk.VerifiedAc
 	if err != nil {
 		return nil, err
 	}
+	if found && !link.HostLink.settled(link.ItemID) {
+		// Tasks linked before the Kandev link existed get it here.
+		if linked, ok := p.ensureHostLink(ctx, actx.WorkspaceID, actx.TaskID); ok {
+			link = linked
+		}
+	}
 	settings, _, err := store.LoadSettings(ctx, actx.WorkspaceID)
 	if err != nil {
 		return nil, err
@@ -334,12 +340,23 @@ func (p *windshiftPlugin) taskLink(ctx context.Context, actx pluginsdk.VerifiedA
 	if err != nil {
 		return nil, err
 	}
+	if existing, found, err := p.store().Link(ctx, actx.TaskID); err == nil && found {
+		// Kandev keeps the task's first link, so its outcome carries over
+		// when the same item is linked again.
+		link.HostLink = existing.HostLink
+	}
 	if err := p.store().SaveLink(ctx, actx.TaskID, link); err != nil {
 		return nil, err
+	}
+	if linked, found := p.ensureHostLink(ctx, actx.WorkspaceID, actx.TaskID); found {
+		link = linked
 	}
 	return map[string]any{"link": link}, nil
 }
 
+// taskUnlink removes the plugin's link. A link in Kandev's source-issue
+// contract cannot be removed; the provider refuses it from now on because
+// the task is no longer linked here.
 func (p *windshiftPlugin) taskUnlink(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
 	if err := p.store().DeleteLink(ctx, actx.TaskID); err != nil {
 		return nil, err

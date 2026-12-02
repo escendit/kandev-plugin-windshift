@@ -200,7 +200,8 @@ func (s *CompletionService) closeItem(ctx context.Context, tc *taskContext, stat
 	comment = strings.TrimSpace(comment)
 	if comment != "" {
 		err := s.step(ctx, tc, keys.Comment, func() error {
-			return tc.client.Comment(ctx, tc.link.ItemID, comment)
+			_, err := tc.client.Comment(ctx, tc.link.ItemID, comment)
+			return err
 		})
 		if err != nil {
 			return fmt.Errorf("posting the Windshift comment: %w", err)
@@ -297,10 +298,7 @@ func (s *CompletionService) bookTime(ctx context.Context, tc *taskContext, openE
 	if err != nil {
 		return result, err
 	}
-	description := tc.link.ItemTitle
-	if task, err := s.Store.Host.Tasks().Get(ctx, tc.taskID); err == nil && task.Title != "" {
-		description = task.Title
-	}
+	description := s.taskTitle(ctx, tc)
 	result.Entries = PlanWorklogs(work.intervals, loc, tc.settings.Rounding())
 	for i, entry := range result.Entries {
 		result.Minutes += entry.Minutes
@@ -318,6 +316,14 @@ func (s *CompletionService) bookTime(ctx context.Context, tc *taskContext, openE
 	tc.ledger.MarkSessionsBooked(work.sessionIDs)
 	tc.ledger.MarkTurnsBooked(work.turns)
 	return result, s.Store.SaveLedger(ctx, tc.taskID, tc.ledger)
+}
+
+// taskTitle describes worklogs: the Kandev task title, or else the item's.
+func (s *CompletionService) taskTitle(ctx context.Context, tc *taskContext) string {
+	if task, err := s.Store.Host.Tasks().Get(ctx, tc.taskID); err == nil && task.Title != "" {
+		return task.Title
+	}
+	return tc.link.ItemTitle
 }
 
 // unbookedWork is the agent time a booking covers: either sessions or turns.
@@ -495,18 +501,29 @@ func spanInterval(startedAt string, endedAt *string, openEnd time.Time) (Interva
 }
 
 func (s *CompletionService) timeProject(ctx context.Context, tc *taskContext) (int, error) {
-	if tc.link.TimeProjectID > 0 {
-		return tc.link.TimeProjectID, nil
+	var item *Item
+	if tc.link.TimeProjectID == 0 {
+		item, _ = tc.client.GetItem(ctx, tc.link.ItemID)
 	}
-	// The item's own or inherited project comes before the default: links
-	// saved before inherited projects were read have none recorded.
-	if item, err := tc.client.GetItem(ctx, tc.link.ItemID); err == nil && item.TimeProjectID > 0 {
-		return item.TimeProjectID, nil
-	}
-	if tc.settings.DefaultTimeProjectID > 0 {
-		return tc.settings.DefaultTimeProjectID, nil
+	if id := resolveTimeProject(tc.link, item, tc.settings); id > 0 {
+		return id, nil
 	}
 	return 0, fmt.Errorf("no Windshift time project for %s: set a default time project in the workspace settings", tc.link.ItemKey)
+}
+
+// resolveTimeProject picks the project time is booked on: the one recorded
+// on the link, then the item's own or inherited one (links saved before
+// inherited projects were read have none recorded), then the workspace
+// default. item may be nil. Zero means there is none.
+func resolveTimeProject(link TaskLink, item *Item, settings WorkspaceSettings) int {
+	switch {
+	case link.TimeProjectID > 0:
+		return link.TimeProjectID
+	case item != nil && item.TimeProjectID > 0:
+		return item.TimeProjectID
+	default:
+		return settings.DefaultTimeProjectID
+	}
 }
 
 func payloadString(payload map[string]any, key string) string {

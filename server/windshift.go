@@ -349,10 +349,19 @@ func (c *WindshiftClient) Transition(ctx context.Context, itemID, statusID int) 
 	return c.do(ctx, http.MethodPost, fmt.Sprintf("/items/%d/transition", itemID), nil, body, nil)
 }
 
-// Comment posts a public comment on an item.
-func (c *WindshiftClient) Comment(ctx context.Context, itemID int, content string) error {
+// Comment posts a public comment on an item and returns its id, which is
+// zero when Windshift does not report one.
+func (c *WindshiftClient) Comment(ctx context.Context, itemID int, content string) (int, error) {
 	body := map[string]any{"content": content, "is_private": false}
-	return c.do(ctx, http.MethodPost, fmt.Sprintf("/items/%d/comments", itemID), nil, body, nil)
+	var out struct {
+		Data struct {
+			ID int `json:"id"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf("/items/%d/comments", itemID), nil, body, &out); err != nil {
+		return 0, err
+	}
+	return out.Data.ID, nil
 }
 
 // WorklogRequest is one time entry. Times are local HH:MM in Timezone.

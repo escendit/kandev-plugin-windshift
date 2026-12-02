@@ -33,6 +33,7 @@ const (
 	enabledKey          = "enabled"
 	linkKey             = "windshift_link"
 	ledgerKey           = "windshift_ledger"
+	receiptsKey         = "provider_receipts"
 	maxProcessedEvents  = 50
 	maxCompletedSteps   = 200
 )
@@ -129,6 +130,9 @@ type TaskLink struct {
 	ItemTitle            string `json:"item_title"`
 	ItemURL              string `json:"item_url"`
 	TimeProjectID        int    `json:"time_project_id"`
+	// HostLink is the outcome of linking the task to the item in Kandev's
+	// source-issue contract; nil until it was tried.
+	HostLink *HostLink `json:"host_link,omitempty"`
 }
 
 // MatchesSettings reports whether the link still points into the Kandev
@@ -401,4 +405,54 @@ func (l *Ledger) UnmarkStepsWithPrefix(prefix string) bool {
 	n := len(l.CompletedSteps)
 	l.CompletedSteps = slices.DeleteFunc(l.CompletedSteps, func(k string) bool { return strings.HasPrefix(k, prefix) })
 	return len(l.CompletedSteps) != n
+}
+
+// maxProviderReceipts bounds the receipts kept per task. Kandev stores its
+// own durable receipt and never resends after an uncertain outcome, so these
+// only answer close retries of the same operation.
+const maxProviderReceipts = 200
+
+// providerReceipts maps Kandev source-issue operation ids to the receipt a
+// write returned, oldest first.
+type providerReceipts struct {
+	Entries []providerReceipt `json:"entries"`
+}
+
+type providerReceipt struct {
+	OperationID string `json:"operation_id"`
+	ReceiptID   string `json:"receipt_id"`
+}
+
+// ProviderReceipt returns the receipt of an operation already applied.
+func (s Store) ProviderReceipt(ctx context.Context, taskID, operationID string) (string, bool, error) {
+	if err := requireID("task", taskID); err != nil {
+		return "", false, err
+	}
+	var receipts providerReceipts
+	if _, err := s.get(ctx, stateScopeTask, taskID, receiptsKey, &receipts); err != nil {
+		return "", false, err
+	}
+	for _, r := range receipts.Entries {
+		if r.OperationID == operationID {
+			return r.ReceiptID, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// SaveProviderReceipt records an applied operation, dropping the oldest
+// receipts beyond maxProviderReceipts.
+func (s Store) SaveProviderReceipt(ctx context.Context, taskID, operationID, receiptID string) error {
+	if err := requireID("task", taskID); err != nil {
+		return err
+	}
+	var receipts providerReceipts
+	if _, err := s.get(ctx, stateScopeTask, taskID, receiptsKey, &receipts); err != nil {
+		return err
+	}
+	receipts.Entries = append(receipts.Entries, providerReceipt{OperationID: operationID, ReceiptID: receiptID})
+	if n := len(receipts.Entries) - maxProviderReceipts; n > 0 {
+		receipts.Entries = receipts.Entries[n:]
+	}
+	return s.put(ctx, stateScopeTask, taskID, receiptsKey, receipts)
 }

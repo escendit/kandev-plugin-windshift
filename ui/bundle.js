@@ -66,6 +66,21 @@ export function buildSettingsPayload(draft, token) {
   };
 }
 
+// hostLinkNotice is the task panel's note on linking the task in Kandev's
+// source-issue contract: shown when Kandev keeps another link or a grant is
+// missing. An older Kandev or a transient failure is not worth a note.
+export function hostLinkNotice(hostLink) {
+  if (!hostLink || !hostLink.reason) return "";
+  switch (hostLink.status) {
+    case "conflict":
+    case "needs_permission":
+    case "linked":
+      return hostLink.reason;
+    default:
+      return "";
+  }
+}
+
 // safeColor returns a #rrggbb color, or "" for anything else. The backend
 // already normalizes Windshift colors; this guards what reaches a style.
 export function safeColor(value) {
@@ -883,7 +898,8 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
   }
 
   function AutomationSection({ state }) {
-    const { draft, setDraft, lookups } = state;
+    const { draft, setDraft, lookups, loaded } = state;
+    const sourceIssues = loaded && loaded.source_issues;
     const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
     const statusOptions = [{ value: 0, label: "First Done-type status" }].concat(lookups.statuses.map((s) => ({ value: s.id, label: s.name })));
     return h(
@@ -894,6 +910,9 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
         h(Select, { id: "windshift-close-status", value: draft.close_status_id, options: statusOptions, disabled: !draft.auto_close, onChange: (v) => set("close_status_id")(Number(v)) })),
       h(Toggle, { id: "windshift-comment", label: "Post a comment when closing", checked: draft.comment_on_close, disabled: !draft.auto_close, onChange: set("comment_on_close") }),
       h(Toggle, { id: "windshift-auto-book", label: "Book agent time when the task completes", checked: draft.auto_book_time, onChange: set("auto_book_time") }),
+      sourceIssues && !sourceIssues.available && sourceIssues.reason
+        ? h("p", { className: "text-xs text-amber-600" }, `Other Kandev features cannot use linked Windshift items yet. ${sourceIssues.reason}`)
+        : null,
     );
   }
 
@@ -1585,6 +1604,9 @@ export function makeTaskPanel(host) {
         item ? h(StatusBadge, { name: item.priority_name, color: item.priority_color, className: "ml-1" }) : null),
       turns && !turns.available
         ? h("p", { className: "text-xs text-amber-600" }, `${turns.reason || "Agent turns are not available."} Booking uses session time.`)
+        : null,
+      hostLinkNotice(link.host_link)
+        ? h("p", { className: "text-xs text-amber-600" }, hostLinkNotice(link.host_link))
         : null,
       action.error ? h(ErrorBox, { message: action.error }) : null,
       closing

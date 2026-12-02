@@ -139,7 +139,8 @@ func TestLiveWrites(t *testing.T) {
 	require.Positive(t, item.TimeProjectID, "the item needs a time project (own or inherited)")
 
 	stamp := time.Now().UTC().Format(time.RFC3339)
-	require.NoError(t, env.client.Comment(ctx, env.itemID, "kandev-plugin-windshift e2e check "+stamp), "the token needs items:write")
+	_, err = env.client.Comment(ctx, env.itemID, "kandev-plugin-windshift e2e check "+stamp)
+	require.NoError(t, err, "the token needs items:write")
 
 	date := time.Now().UTC().Format("2006-01-02")
 	for _, start := range []string{"00:00", "00:05", "00:05"} {

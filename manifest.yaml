@@ -6,13 +6,14 @@ id: "kandev-plugin-windshift"
 api_version: 2
 version: "0.5.0"
 display_name: "Windshift"
-description: "Connects each Kandev workspace to a self-hosted Windshift instance: browse items, start Kandev tasks from them with prompt presets, link them to tasks, close them and book agent time automatically when a task completes."
+description: "Connects each Kandev workspace to a self-hosted Windshift instance: browse items, start Kandev tasks from them with prompt presets, link them to tasks, close them and book agent time automatically when a task completes. Linked items are Kandev source issues other Kandev features can comment on, transition and log work against."
 author: "escendit"
 repo_url: "https://github.com/escendit/kandev-plugin-windshift"
 categories: ["connector", "automation"]
 
 # SDK 0.6.0 declares the SDK-wide host floor 0.106.0, the first Kandev release
-# with session turn timing (api_read session_turns).
+# with session turn timing (api_read session_turns) and plugin-owned
+# source-issue providers (source_issue_providers).
 min_kandev_version: "0.106.0"
 
 runtime:
@@ -34,13 +35,24 @@ runtime:
 #   api_read session_turns: agent turn times for the "Agent turns" time
 #     source. Reads also need the workspace grant host.v2.read:session_turns;
 #     without it booking falls back to session times.
-#   (no task writes: Kandev's own create-task dialog creates tasks.)
+#   api_read/api_write source_issues: the "windshift" source-issue provider
+#     below. The only write is linking a task to its Windshift item in
+#     Kandev (LinkTaskSourceIssueExact); Kandev's own create-task dialog
+#     creates tasks. Linking needs the workspace grant
+#     host.v2.write:source_issues, and Kandev's reads and writes of linked
+#     items need host.v2.read:source_issues and host.v2.write:source_issues.
 capabilities:
   events: ["task.state_changed"]
   state: true
   user_state: true
   secrets: true
-  api_read: ["tasks", "sessions", "session_turns"]
+  api_read: ["tasks", "sessions", "session_turns", "source_issues"]
+  api_write: ["source_issues"]
+
+# Windshift items linked to Kandev tasks act as their source issues: other
+# Kandev features can read them, comment, change their status and book
+# worklogs through Kandev's source-issue contract.
+source_issue_providers: ["windshift"]
 
 # Authenticated browser actions. Kandev verifies the caller and the
 # workspace/task selectors before HandleAction runs. Changing credentials is
