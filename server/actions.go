@@ -54,6 +54,10 @@ func (p *windshiftPlugin) actions() map[string]actionFunc {
 		"task.transitions":        p.taskTransitions,
 		"task.close":              p.taskClose,
 		"task.book":               p.taskBook,
+		"me.connection.get":       p.meConnectionGet,
+		"me.token.save":           p.meTokenSave,
+		"me.disconnect":           p.meDisconnect,
+		"me.oauth.start":          p.meOAuthStart,
 	}
 }
 
@@ -111,6 +115,7 @@ func (p *windshiftPlugin) gate(ctx context.Context, key string, actx pluginsdk.V
 func classifyError(err error) (int, string) {
 	var ae *actionError
 	var api *APIError
+	var oauth *OAuthError
 	switch {
 	case errors.As(err, &ae):
 		return ae.status, ae.message
@@ -118,7 +123,7 @@ func classifyError(err error) (int, string) {
 		return http.StatusConflict, err.Error()
 	case errors.As(err, &api) && api.IsAuth():
 		return http.StatusBadGateway, fmt.Sprintf("Windshift rejected the API token (HTTP %d). Check the token and its scopes.", api.Status)
-	case errors.As(err, &api):
+	case errors.As(err, &api), errors.As(err, &oauth):
 		return http.StatusBadGateway, err.Error()
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout, "the request timed out"
@@ -175,6 +180,10 @@ func (p *windshiftPlugin) settingsGet(ctx context.Context, actx pluginsdk.Verifi
 	if err != nil {
 		return nil, err
 	}
+	clientSecret, err := store.OAuthClientSecret(ctx, actx.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
 	turns := turnsAvailability(ctx, p.Host(), actx.WorkspaceID)
 	// A workspace that never saved settings starts on Agent turns once the
 	// host can serve them; a saved choice is never changed.
@@ -182,8 +191,8 @@ func (p *windshiftPlugin) settingsGet(ctx context.Context, actx pluginsdk.Verifi
 		settings.TimeSource = TimeSourceTurns
 	}
 	return map[string]any{
-		"configured": found && token != "", "token_set": token != "", "enabled": enabled,
-		"settings": settings, "health": h, "turns": turns,
+		"configured": found && (token != "" || settings.Mode().PerUser()), "token_set": token != "", "enabled": enabled,
+		"settings": settings, "health": h, "turns": turns, "oauth_secret_set": clientSecret != "",
 		"source_issues": sourceIssuesAvailability(ctx, p.Host(), actx.WorkspaceID),
 	}, nil
 }
@@ -219,6 +228,12 @@ func (p *windshiftPlugin) settingsEnable(ctx context.Context, actx pluginsdk.Ver
 type saveSettingsBody struct {
 	Settings WorkspaceSettings `json:"settings"`
 	Token    string            `json:"token"`
+	// RemoveServiceToken drops the workspace token in a per-user
+	// workspace; the connection is then checked with the caller's own.
+	RemoveServiceToken bool `json:"remove_service_token"`
+	// OAuthClientSecret is write-only; blank keeps the stored one for the
+	// same Windshift URL.
+	OAuthClientSecret string `json:"oauth_client_secret"`
 }
 
 func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
@@ -231,14 +246,34 @@ func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.Verif
 		return nil, badRequest("%s", err.Error())
 	}
 	store := p.store()
-	token, err := p.resolveToken(ctx, actx.WorkspaceID, in.Settings.BaseURL, in.Token)
+	in.Settings.OAuthClientID = strings.TrimSpace(in.Settings.OAuthClientID)
+	clientSecret, err := p.resolveClientSecret(ctx, actx.WorkspaceID, in)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := p.newClient(in.Settings.BaseURL, token).ListWorkspaces(ctx); err != nil {
+	token, probe, err := p.saveCredentials(ctx, actx, in)
+	if err != nil {
 		return nil, err
 	}
-	if err := store.SaveToken(ctx, actx.WorkspaceID, token); err != nil {
+	if _, err := p.newClient(in.Settings.BaseURL, probe).ListWorkspaces(ctx); err != nil {
+		return nil, err
+	}
+	if token != "" {
+		err = store.SaveToken(ctx, actx.WorkspaceID, token)
+	} else {
+		// Per-user only: no service token was entered, or it was removed,
+		// or the stored one belongs to another URL.
+		err = store.Host.DeleteSecret(ctx, tokenSecretKey(actx.WorkspaceID))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if clientSecret != "" {
+		err = store.Host.SetSecret(ctx, oauthClientSecretKey(actx.WorkspaceID), clientSecret)
+	} else {
+		err = store.Host.DeleteSecret(ctx, oauthClientSecretKey(actx.WorkspaceID))
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err := store.SaveSettings(ctx, actx.WorkspaceID, in.Settings); err != nil {
@@ -250,7 +285,7 @@ func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.Verif
 }
 
 func (p *windshiftPlugin) settingsCheck(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
-	client, _, err := p.workspaceClient(ctx, actx.WorkspaceID)
+	client, _, err := p.adminClient(ctx, actx)
 	if err != nil {
 		return nil, err
 	}
@@ -278,6 +313,62 @@ func (p *windshiftPlugin) settingsDisconnect(ctx context.Context, actx pluginsdk
 	return map[string]any{"configured": false}, nil
 }
 
+// resolveClientSecret returns the OAuth client secret to keep: the entered
+// one, or the stored one for the same Windshift URL. Only OAuth mode keeps
+// one.
+func (p *windshiftPlugin) resolveClientSecret(ctx context.Context, workspaceID string, in saveSettingsBody) (string, error) {
+	if in.Settings.Mode() != AuthUserOAuth {
+		return "", nil
+	}
+	if secret := strings.TrimSpace(in.OAuthClientSecret); secret != "" {
+		return secret, nil
+	}
+	store := p.store()
+	saved, found, err := store.LoadSettings(ctx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	secret, err := store.OAuthClientSecret(ctx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	if secret == "" || !found || saved.BaseURL != in.Settings.BaseURL {
+		return "", badRequest("enter the OAuth client secret from Windshift")
+	}
+	return secret, nil
+}
+
+// saveCredentials picks the workspace token to keep (empty: none) and the
+// token to check the connection with. Shared workspaces need a token. In a
+// per-user workspace the token is an optional service token; without one
+// the caller's own credential for the new URL checks the connection.
+func (p *windshiftPlugin) saveCredentials(ctx context.Context, actx pluginsdk.VerifiedActionContext, in saveSettingsBody) (token, probe string, err error) {
+	if !in.Settings.Mode().PerUser() {
+		token, err = p.resolveToken(ctx, actx.WorkspaceID, in.Settings.BaseURL, in.Token)
+		return token, token, err
+	}
+	if in.RemoveServiceToken {
+		in.Token = ""
+	} else {
+		token, err = p.resolveToken(ctx, actx.WorkspaceID, in.Settings.BaseURL, in.Token)
+		var ae *actionError
+		if errors.As(err, &ae) {
+			token, err = "", nil
+		}
+		if err != nil {
+			return "", "", err
+		}
+	}
+	if token != "" {
+		return token, token, nil
+	}
+	probe, err = p.callerBearer(ctx, actx.WorkspaceID, actx.ActorID, in.Settings)
+	if err == nil && probe == "" {
+		err = badRequest("enter a service token, or connect your own Windshift account for this URL first, so the connection can be checked")
+	}
+	return "", probe, err
+}
+
 // resolveToken returns the entered token, or the stored one when the field
 // is blank. The stored token is only reused for the URL it was saved with,
 // so changing the URL can never send it to a different host.
@@ -303,21 +394,42 @@ func (p *windshiftPlugin) resolveToken(ctx context.Context, workspaceID, baseURL
 	return token, nil
 }
 
-// workspaceClient builds a client from the workspace's saved connection.
-func (p *windshiftPlugin) workspaceClient(ctx context.Context, workspaceID string) (*WindshiftClient, WorkspaceSettings, error) {
+// clientFor builds a client for a user's interactive action: the shared
+// token, or in a per-user workspace the caller's own credential.
+func (p *windshiftPlugin) clientFor(ctx context.Context, actx pluginsdk.VerifiedActionContext) (*WindshiftClient, credential, error) {
+	cred, err := p.actorCredential(ctx, actx.WorkspaceID, actx.ActorID)
+	if err != nil {
+		return nil, cred, err
+	}
+	return p.newClient(cred.settings.BaseURL, cred.token), cred, nil
+}
+
+// adminClient builds a client for the settings page's checks and pickers:
+// the workspace token (shared, or the service token), else in a per-user
+// workspace the caller's own credential.
+func (p *windshiftPlugin) adminClient(ctx context.Context, actx pluginsdk.VerifiedActionContext) (*WindshiftClient, WorkspaceSettings, error) {
 	store := p.store()
-	settings, found, err := store.LoadSettings(ctx, workspaceID)
+	settings, found, err := store.LoadSettings(ctx, actx.WorkspaceID)
 	if err != nil {
 		return nil, settings, err
 	}
-	token, err := store.Token(ctx, workspaceID)
-	if err != nil {
-		return nil, settings, err
-	}
-	if !found || token == "" {
+	if !found {
 		return nil, settings, ErrNotConfigured
 	}
-	return p.newClient(settings.BaseURL, token), settings, nil
+	cred, ok, err := store.workspaceCredential(ctx, actx.WorkspaceID, settings)
+	if err == nil && !ok && settings.Mode().PerUser() {
+		cred, ok, err = p.freshUserCredential(ctx, actx.WorkspaceID, actx.ActorID, settings)
+		if err == nil && !ok {
+			err = ErrConnectRequired
+		}
+	}
+	if err == nil && !ok {
+		err = ErrNotConfigured
+	}
+	if err != nil {
+		return nil, settings, err
+	}
+	return p.newClient(settings.BaseURL, cred.token), settings, nil
 }
 
 // ---------- Windshift lookups ----------
@@ -346,6 +458,16 @@ func (p *windshiftPlugin) windshiftWorkspaces(ctx context.Context, actx pluginsd
 		return nil, badRequest("%s", err.Error())
 	}
 	token, err := p.resolveToken(ctx, actx.WorkspaceID, base, in.Token)
+	var ae *actionError
+	if errors.As(err, &ae) && settings.Mode().PerUser() && base == settings.BaseURL {
+		// Per-user workspaces may have no service token: use the caller's
+		// own credential for the saved URL.
+		if mine, mineErr := p.callerBearer(ctx, actx.WorkspaceID, actx.ActorID, settings); mineErr != nil {
+			return nil, mineErr
+		} else if mine != "" {
+			token, err = mine, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +479,7 @@ func (p *windshiftPlugin) windshiftWorkspaces(ctx context.Context, actx pluginsd
 }
 
 func (p *windshiftPlugin) windshiftStatuses(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
-	client, settings, err := p.workspaceClient(ctx, actx.WorkspaceID)
+	client, settings, err := p.adminClient(ctx, actx)
 	if err != nil {
 		return nil, err
 	}
@@ -369,7 +491,7 @@ func (p *windshiftPlugin) windshiftStatuses(ctx context.Context, actx pluginsdk.
 }
 
 func (p *windshiftPlugin) windshiftTimeProjects(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
-	client, settings, err := p.workspaceClient(ctx, actx.WorkspaceID)
+	client, settings, err := p.adminClient(ctx, actx)
 	if err != nil {
 		return nil, err
 	}

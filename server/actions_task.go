@@ -160,6 +160,13 @@ type itemsListBody struct {
 	Search string      `json:"search"`
 	Page   int         `json:"page"`
 	View   *browseView `json:"view"`
+	// MeUserID is the Windshift user the browsing Kandev user chose to be
+	// "Me" (#27); zero or missing means the token's owner. It grants
+	// nothing new: any user may already filter by "user:<id>".
+	MeUserID int `json:"me_user_id"`
+	// MeBaseURL is the Windshift URL the choice was made for. A choice made
+	// for another URL names a user of another instance and is ignored.
+	MeBaseURL string `json:"me_base_url"`
 }
 
 func (p *windshiftPlugin) itemsList(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
@@ -174,9 +181,22 @@ func (p *windshiftPlugin) itemsList(ctx context.Context, actx pluginsdk.Verified
 	if err := view.normalize(); err != nil {
 		return nil, err
 	}
-	client, settings, err := p.workspaceClient(ctx, actx.WorkspaceID)
+	if in.MeUserID < 0 {
+		return nil, badRequest("unknown Windshift user")
+	}
+	client, cred, err := p.clientFor(ctx, actx)
 	if err != nil {
 		return nil, err
+	}
+	settings := cred.settings
+	switch {
+	case cred.perUser && settings.Mode() == AuthUserToken:
+		// The user's own token: currentUser() is the user, so a choice
+		// made for a shared token does not apply.
+	case in.MeBaseURL == "" || in.MeBaseURL == settings.BaseURL:
+		// Shared token, or OAuth, whose currentUser() is the agent
+		// Windshift issued the token to: the user's choice applies.
+		view.meUserID = in.MeUserID
 	}
 	if in.Page < 1 {
 		in.Page = 1
@@ -210,11 +230,12 @@ func (b itemRefBody) validate() error {
 	return nil
 }
 
-func (p *windshiftPlugin) linkFor(ctx context.Context, workspaceID string, itemID int) (TaskLink, *Item, error) {
-	client, settings, err := p.workspaceClient(ctx, workspaceID)
+func (p *windshiftPlugin) linkFor(ctx context.Context, actx pluginsdk.VerifiedActionContext, itemID int) (TaskLink, *Item, error) {
+	client, cred, err := p.clientFor(ctx, actx)
 	if err != nil {
 		return TaskLink{}, nil, err
 	}
+	workspaceID, settings := actx.WorkspaceID, cred.settings
 	item, err := client.GetItem(ctx, itemID)
 	if err != nil {
 		return TaskLink{}, nil, err
@@ -228,6 +249,7 @@ func (p *windshiftPlugin) linkFor(ctx context.Context, workspaceID string, itemI
 		WorkspaceID: workspaceID, BaseURL: settings.BaseURL, WindshiftWorkspaceID: settings.WindshiftWorkspaceID,
 		ItemID: item.ID, ItemKey: item.Key, ItemTitle: item.Title,
 		ItemURL: itemWebURL(settings.BaseURL, item.WorkspaceID, item.ID), TimeProjectID: item.TimeProjectID,
+		LinkedBy: actx.ActorID,
 	}, item, nil
 }
 
@@ -260,7 +282,7 @@ func (p *windshiftPlugin) itemsDraft(ctx context.Context, actx pluginsdk.Verifie
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
-	link, item, err := p.linkFor(ctx, actx.WorkspaceID, in.ItemID)
+	link, item, err := p.linkFor(ctx, actx, in.ItemID)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +291,7 @@ func (p *windshiftPlugin) itemsDraft(ctx context.Context, actx pluginsdk.Verifie
 		ItemID: link.ItemID, WorkspaceID: link.WindshiftWorkspaceID, Key: link.ItemKey, Title: strings.TrimSpace(link.ItemTitle), URL: link.ItemURL,
 		Description: strings.TrimSpace(item.Description), TypeName: item.TypeName,
 		TaskTitle: title, TitleShortened: shortened,
-		SCMLinks: p.itemSCMLinks(ctx, actx.WorkspaceID, link.ItemID),
+		SCMLinks: p.itemSCMLinks(ctx, actx, link.ItemID),
 	}, nil
 }
 
@@ -299,9 +321,12 @@ func (p *windshiftPlugin) taskGet(ctx context.Context, actx pluginsdk.VerifiedAc
 		return nil, err
 	}
 	out := map[string]any{
-		"enabled": true, "link": link, "workspace_id": actx.WorkspaceID, "item": p.liveItemStatus(ctx, actx.WorkspaceID, link.ItemID),
+		"enabled": true, "link": link, "workspace_id": actx.WorkspaceID, "item": p.liveItemStatus(ctx, actx, link.ItemID),
 		"booked_sessions": len(ledger.BookedSessions), "booked_turns": len(ledger.BookedTurns), "worklogs": len(ledger.WorklogIDs),
 		"time_source": settings.TimeSource,
+	}
+	if ledger.Skipped != "" {
+		out["skipped"] = ledger.Skipped
 	}
 	// The panel warns when Agent turns is chosen but booking would use
 	// sessions.
@@ -313,10 +338,10 @@ func (p *windshiftPlugin) taskGet(ctx context.Context, actx pluginsdk.VerifiedAc
 
 // liveItemStatus reads the linked item's current status for the task panel.
 // It is only decoration: any failure returns nil so the panel still loads.
-func (p *windshiftPlugin) liveItemStatus(ctx context.Context, workspaceID string, itemID int) *itemStatusView {
+func (p *windshiftPlugin) liveItemStatus(ctx context.Context, actx pluginsdk.VerifiedActionContext, itemID int) *itemStatusView {
 	ctx, cancel := context.WithTimeout(ctx, liveStatusTimeout)
 	defer cancel()
-	client, _, err := p.workspaceClient(ctx, workspaceID)
+	client, _, err := p.clientFor(ctx, actx)
 	if err != nil {
 		return nil
 	}
@@ -336,7 +361,7 @@ func (p *windshiftPlugin) taskLink(ctx context.Context, actx pluginsdk.VerifiedA
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
-	link, _, err := p.linkFor(ctx, actx.WorkspaceID, in.ItemID)
+	link, _, err := p.linkFor(ctx, actx, in.ItemID)
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +398,7 @@ type transitionView struct {
 }
 
 func (p *windshiftPlugin) taskTransitions(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
-	tc, err := p.completion().load(ctx, actx.WorkspaceID, actx.TaskID)
+	tc, err := p.completion().loadAs(ctx, actx.WorkspaceID, actx.TaskID, actx.ActorID)
 	if err != nil {
 		return nil, err
 	}
@@ -403,11 +428,14 @@ func (p *windshiftPlugin) taskClose(ctx context.Context, actx pluginsdk.Verified
 	}
 	svc := p.completion()
 	defer svc.lockTask(actx.TaskID)()
-	tc, err := svc.load(ctx, actx.WorkspaceID, actx.TaskID)
+	tc, err := svc.loadAs(ctx, actx.WorkspaceID, actx.TaskID, actx.ActorID)
 	if err != nil {
 		return nil, err
 	}
 	if err := svc.closeItem(ctx, tc, in.StatusID, in.Comment, manualCloseKeys(tc.link.ItemID, in.Comment)); err != nil {
+		return nil, err
+	}
+	if err := svc.clearSkipped(ctx, tc); err != nil {
 		return nil, err
 	}
 	return map[string]any{"closed": true, "item_key": tc.link.ItemKey}, nil
@@ -416,7 +444,7 @@ func (p *windshiftPlugin) taskClose(ctx context.Context, actx pluginsdk.Verified
 func (p *windshiftPlugin) taskBook(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
 	svc := p.completion()
 	defer svc.lockTask(actx.TaskID)()
-	tc, err := svc.load(ctx, actx.WorkspaceID, actx.TaskID)
+	tc, err := svc.loadAs(ctx, actx.WorkspaceID, actx.TaskID, actx.ActorID)
 	if err != nil {
 		return nil, err
 	}
@@ -424,6 +452,9 @@ func (p *windshiftPlugin) taskBook(ctx context.Context, actx pluginsdk.VerifiedA
 	// not cut off at "now" and then lost.
 	result, err := svc.bookTime(ctx, tc, time.Time{}, "manual-book")
 	if err != nil {
+		return nil, err
+	}
+	if err := svc.clearSkipped(ctx, tc); err != nil {
 		return nil, err
 	}
 	if result.Entries == nil {

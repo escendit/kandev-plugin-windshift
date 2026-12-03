@@ -17,9 +17,11 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
   Turning it off keeps the saved connection and settings; turning it back on
   restores them right away. Workspaces configured before the toggle existed stay
   enabled. Disconnecting keeps the toggle as it is.
-- **Per-workspace connection**: instance URL, API token (stored as an encrypted
-  plugin secret per workspace), and Windshift workspace. Each Kandev workspace
-  is configured independently under **Settings > Integrations > Windshift**.
+- **Per-workspace connection**: instance URL, connection mode, API token
+  (stored as an encrypted plugin secret per workspace), and Windshift
+  workspace. Each Kandev workspace is configured independently under
+  **Settings > Integrations > Windshift**. See
+  [Connection modes](#connection-modes).
 - **Browse and start tasks**: the **Windshift** page lists Windshift items. Each
   item has a **+ Task ▾** menu of prompt presets (Implement, Investigate, Fix
   bug, Plan by default).
@@ -58,6 +60,12 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
     linked to a task; the others show a disabled button.
   - Filter by assignee (**Me** by default, Unassigned, Anyone, or a person),
     item type, status and priority, with several values each.
+  - **Me**: with a shared token, the Windshift user you chose under
+    **Settings > Integrations > Windshift > Your Windshift connection**.
+    Choosing is optional; until you do, **Me** shows the items of the
+    workspace token's owner, and the filter says so ("Me (token owner: …)").
+    The choice is kept per user and Kandev workspace, and is dropped when the
+    Windshift URL changes. With per-user tokens, **Me** is simply you.
   - Sort by updated (default, newest first), created, priority or due date.
   - Each item shows its key, type, priority, title, status, assignee, when it
     was last updated, and its labels.
@@ -149,13 +157,55 @@ plugin's approved capability set, so each workspace approves the plugin's
 permissions again after upgrading. Until it does, *Agent turns* falls back to
 session times, as the settings page says.
 
+## Connection modes
+
+An administrator picks one under **Settings > Integrations > Windshift >
+Connection mode**:
+
+| | Shared workspace token (default) | Each user's own API token | Each user signs in to Windshift (OAuth) |
+|---|---|---|---|
+| Who sets it up | An administrator pastes one token | Each user pastes their own token | A Windshift administrator registers Kandev; each user clicks **Connect Windshift** |
+| **Me** | The user's chosen Windshift user, else the token owner | The user | The user's chosen Windshift user, else their agent |
+| Windshift shows changes as | The token owner | The user who made them | The user's Windshift agent |
+| What a user sees | What the token owner can see | What they can see | What they can see |
+
+**Windshift sign-in (OAuth)** is set up in
+[docs/oauth-setup.md](docs/oauth-setup.md). Windshift issues OAuth tokens to a
+per-user agent that has the user's permissions, so changes show as that agent
+and each user chooses who **Me** is.
+
+**Per-user tokens.** Each user, in Windshift, opens their profile, then **API
+tokens**, creates a token with the scopes below, and pastes it under
+**Settings > Integrations > Windshift > Your Windshift connection**. It is
+checked against the workspace's Windshift URL, stored encrypted for that user
+and workspace only, and never shown again; **Disconnect my account** removes
+it. Until a user connects, the Windshift page and the task panel's list ask
+them to.
+
+- The workspace token becomes an optional **service token**. It is used to
+  check the settings and for automatic close and booking when a task's owner
+  has not connected. Without one, an administrator connects their own account
+  first; the settings are then checked with it. **Remove the stored service
+  token** drops it.
+- Automatic close and booking act as the task's owner: the user who linked
+  the task, else the one who created it. When they have not connected, the
+  service token is used. Without either, nothing is written to Windshift and
+  the task panel says why; anyone connected can then close or book from the
+  panel, as themselves. Other Kandev features using the linked item follow the
+  same order.
+- Switching from a shared token keeps it as the service token. Changing the
+  Windshift URL makes every user connect again.
+- The service token, the per-user automation order and the connect prompt
+  work the same way with Windshift sign-in.
+
 ## Windshift token scopes
 
 `items:read`, `items:write`, `workspaces:read`, `time:read`, `time:write`.
 
-Optional: `users:read` lets the assignee filter pick a person and show the
-token owner's name next to **Me**. Without it, the filter offers Me, Unassigned
-and Anyone.
+Optional: `users:read` lets the assignee filter pick a person, lets each user
+choose their own Windshift user for **Me**, and shows the token owner's name.
+Without it, the filter offers Me, Unassigned and Anyone, and **Me** is always
+the token owner.
 
 ## Limitations
 
@@ -178,9 +228,15 @@ and Anyone.
   names the task's branch.
 - **+ Task** needs Kandev to have loaded the workspace's workflow; if it has
   not, open the workspace's board once and try again.
-- **"Me"** in the assignee filter is the owner of the workspace's Windshift
-  token, which every user of the Kandev workspace shares; see
+- **"Me"** with a shared token is the token owner for anyone who has not
+  chosen their Windshift user, or when the token lacks `users:read`, and
+  linking, closing and booking act as the token owner. Use per-user tokens to
+  act as each user; see
   [#27](https://github.com/escendit/kandev-plugin-windshift/issues/27).
+- **Windshift sign-in (OAuth)**: Windshift attributes changes to the user's
+  OAuth agent, not the user, and **Me** needs each user's choice. Windshift
+  does not let Kandev revoke a sign-in; **Disconnect my account** only
+  forgets the tokens in Kandev.
 - A key search matches every key it starts, e.g. `WEB-1` finds `WEB-1`,
   `WEB-12` and `WEB-140`; it does not search titles or text for the key.
 - With **All workspaces**, filter choices come from the first 25 Windshift

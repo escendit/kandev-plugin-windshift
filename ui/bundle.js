@@ -47,12 +47,36 @@ export function defaultDraft(timezone) {
     rounding_mode: "up",
     default_time_project_id: 0,
     timezone: timezone || "UTC",
+    auth_mode: "shared",
   };
 }
 
-export function buildSettingsPayload(draft, token) {
+// AUTH_MODES are the connection modes an admin can choose.
+export const AUTH_MODES = [
+  { value: "shared", label: "Shared workspace token", hint: "Everyone uses one Windshift token. Me shows the token owner's items unless a user chooses their Windshift user." },
+  { value: "user_token", label: "Each user's own API token", hint: "Each user pastes their own Windshift API token under Your Windshift connection. Windshift shows their changes as theirs." },
+  { value: "user_oauth", label: "Each user signs in to Windshift (OAuth)", hint: "Each user connects with Windshift sign-in; no tokens to copy. Windshift acts through a per-user agent, so changes show as that agent and each user chooses who Me is." },
+];
+
+export const OAUTH_SETUP_GUIDE = "https://github.com/escendit/kandev-plugin-windshift/blob/main/docs/oauth-setup.md";
+
+// oauthRedirectURI is the address Windshift sends users back to after
+// signing in. The administrator registers it with the OAuth client.
+export function oauthRedirectURI(host) {
+  const location = globalThis.location && globalThis.location.origin;
+  const base = String((host.api && host.api.baseUrl) || location || "").replace(/\/+$/, "");
+  return `${base}/api/plugins/${PLUGIN_ID}/webhooks/oauth-callback`;
+}
+
+export function isPerUserMode(mode) {
+  return mode === "user_token" || mode === "user_oauth";
+}
+
+export function buildSettingsPayload(draft, token, { removeServiceToken = false, oauthClientSecret = "" } = {}) {
   const toInt = (v) => Number.parseInt(v, 10) || 0;
   return {
+    ...(removeServiceToken ? { remove_service_token: true } : {}),
+    ...(draft.auth_mode === "user_oauth" ? { oauth_client_secret: String(oauthClientSecret || "").trim() } : {}),
     token: String(token || "").trim(),
     settings: {
       ...draft,
@@ -62,6 +86,7 @@ export function buildSettingsPayload(draft, token) {
       rounding_increment: toInt(draft.rounding_increment),
       default_time_project_id: toInt(draft.default_time_project_id),
       timezone: String(draft.timezone || "").trim(),
+      oauth_client_id: String(draft.oauth_client_id || "").trim(),
     },
   };
 }
@@ -861,8 +886,10 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
     );
   }
 
-  function ConnectionSection({ state, token, setToken }) {
+  function ConnectionSection({ state, token, setToken, removeServiceToken, setRemoveServiceToken, clientSecret, setClientSecret }) {
     const { draft, setDraft, lookups, setLookups, action, loaded } = state;
+    const perUser = isPerUserMode(draft.auth_mode);
+    const mode = AUTH_MODES.find((m) => m.value === draft.auth_mode) || AUTH_MODES[0];
     const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
     async function loadWorkspaces() {
       const result = await action.run("windshift.workspaces", {
@@ -879,10 +906,22 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
     return h(
       "div",
       { className: "grid gap-4" },
+      h(Field, { id: "windshift-auth-mode", label: "Connection mode", hint: mode.hint },
+        h(Select, { id: "windshift-auth-mode", label: "Connection mode", value: draft.auth_mode || "shared", options: AUTH_MODES, onChange: set("auth_mode") })),
       h(Field, { id: "windshift-url", label: "Windshift URL" },
         h(ui.Input, { id: "windshift-url", type: "url", value: draft.base_url, placeholder: "https://windshift.example.com", onChange: (e) => set("base_url")(e.target.value) })),
-      h(Field, { id: "windshift-token", label: "API token", hint: "Needs items:read, items:write, workspaces:read, time:read and time:write; users:read is optional and lets the item browser filter by person. Stored encrypted for this workspace only." },
-        h(ui.Input, { id: "windshift-token", type: "password", autoComplete: "off", value: token, placeholder: loaded && loaded.token_set ? "Stored. Leave empty to keep it." : "crw_…", onChange: (e) => setToken(e.target.value) })),
+      h(Field, {
+        id: "windshift-token",
+        label: perUser ? "Service token (optional)" : "API token",
+        hint: perUser
+          ? "Used for automatic close and booking when a task's owner has not connected, and to check these settings. Without one, connect your own account under Your Windshift connection first. Same scopes as below."
+          : "Needs items:read, items:write, workspaces:read, time:read and time:write; users:read is optional and lets the item browser filter by person. Stored encrypted for this workspace only.",
+      },
+        h(ui.Input, { id: "windshift-token", type: "password", autoComplete: "off", value: token, disabled: perUser && removeServiceToken, placeholder: loaded && loaded.token_set ? "Stored. Leave empty to keep it." : "crw_…", onChange: (e) => setToken(e.target.value) })),
+      draft.auth_mode === "user_oauth" ? h(OAuthClientFields, { state, clientSecret, setClientSecret }) : null,
+      perUser && loaded && loaded.token_set
+        ? h(Toggle, { id: "windshift-remove-service-token", label: "Remove the stored service token", hint: "Automatic close and booking then only act as the task's owner.", checked: removeServiceToken, onChange: setRemoveServiceToken })
+        : null,
       h("div", null, h(ui.Button, { variant: "outline", size: "sm", disabled: action.busy, onClick: loadWorkspaces }, "Load workspaces")),
       h(Field, { id: "windshift-workspace", label: "Windshift workspace" },
         h(Select, {
@@ -894,6 +933,25 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
             setDraft((d) => ({ ...d, windshift_workspace_id: Number(value), windshift_workspace_name: ws ? ws.name : d.windshift_workspace_name }));
           },
         })),
+    );
+  }
+
+  // OAuthClientFields is the OAuth client a Windshift administrator
+  // registered for Kandev, and the redirect address to register.
+  function OAuthClientFields({ state, clientSecret, setClientSecret }) {
+    const { draft, setDraft, loaded } = state;
+    return h(
+      "div",
+      { className: "grid gap-4 rounded-md border p-3" },
+      h("p", { className: "text-muted-foreground text-xs" },
+        "In Windshift, an administrator opens Settings, then OAuth clients, and creates a client for Kandev with the redirect address below and the scopes items:read, items:write, workspaces:read, time:read, time:write and users:read. ",
+        h("a", { href: OAUTH_SETUP_GUIDE, target: "_blank", rel: "noopener noreferrer", className: "underline" }, "Setup guide")),
+      h(Field, { id: "windshift-oauth-redirect", label: "Redirect address", hint: "Register exactly this address with the Windshift OAuth client." },
+        h(ui.Input, { id: "windshift-oauth-redirect", readOnly: true, value: oauthRedirectURI(host), onFocus: (e) => e.target.select?.() })),
+      h(Field, { id: "windshift-oauth-client-id", label: "OAuth client id" },
+        h(ui.Input, { id: "windshift-oauth-client-id", autoComplete: "off", value: draft.oauth_client_id || "", onChange: (e) => setDraft((d) => ({ ...d, oauth_client_id: e.target.value })) })),
+      h(Field, { id: "windshift-oauth-client-secret", label: "OAuth client secret", hint: "Stored encrypted for this workspace only." },
+        h(ui.Input, { id: "windshift-oauth-client-secret", type: "password", autoComplete: "off", value: clientSecret, placeholder: loaded && loaded.oauth_secret_set ? "Stored. Leave empty to keep it." : "", onChange: (e) => setClientSecret(e.target.value) })),
     );
   }
 
@@ -956,12 +1014,17 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
     );
   }
 
-  function Footer({ state, token, setToken }) {
+  function Footer({ state, token, setToken, removeServiceToken, setRemoveServiceToken, clientSecret, setClientSecret }) {
     const { action, draft, loaded, apply } = state;
     async function save() {
-      const result = await action.run("settings.save", { workspaceId: state.workspaceId, body: buildSettingsPayload(draft, token) });
+      // The redirect address is the one shown to the administrator.
+      const saved = draft.auth_mode === "user_oauth" ? { ...draft, oauth_redirect_uri: oauthRedirectURI(host) } : draft;
+      const body = buildSettingsPayload(saved, token, { removeServiceToken: isPerUserMode(draft.auth_mode) && removeServiceToken, oauthClientSecret: clientSecret });
+      const result = await action.run("settings.save", { workspaceId: state.workspaceId, body });
       if (result) {
         setToken("");
+        setRemoveServiceToken(false);
+        setClientSecret("");
         apply(result);
         host.toast?.success?.("Windshift settings saved");
       }
@@ -1063,10 +1126,153 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
     );
   }
 
+  // TokenConnection lets a user save or remove their own Windshift API
+  // token in a per-user token workspace.
+  function TokenConnection({ workspaceId, connection }) {
+    const action = useAction(host);
+    const [token, setToken] = host.React.useState("");
+    const { conn, setConn } = connection;
+    async function save() {
+      const result = await action.run("me.token.save", { workspaceId, body: { token: token.trim() } });
+      if (result) {
+        setToken("");
+        setConn(result);
+        host.toast?.success?.("Your Windshift token is saved");
+      }
+    }
+    async function disconnect() {
+      const result = await action.run("me.disconnect", { workspaceId });
+      if (result) setConn(result);
+    }
+    return h(
+      "div",
+      { className: "grid gap-3" },
+      h("p", { className: "text-sm" }, conn.connected ? `Connected as ${conn.name || "your Windshift user"}.` : "Not connected. Browsing Windshift and acting on items here needs your own API token."),
+      h(Field, {
+        id: "windshift-my-token",
+        label: conn.connected ? "Replace your API token" : "Your API token",
+        hint: "In Windshift, open your profile, then API tokens. Create a token with items:read, items:write, workspaces:read, time:read and time:write (users:read is optional) and paste it here. Only you can use it.",
+      },
+        h(ui.Input, { id: "windshift-my-token", "aria-label": "Your Windshift API token", type: "password", autoComplete: "off", placeholder: "crw_…", value: token, onChange: (e) => setToken(e.target.value) })),
+      action.error ? h(ErrorBox, { message: action.error }) : null,
+      h(
+        "div",
+        { className: "flex flex-wrap gap-2" },
+        h(ui.Button, { size: "sm", onClick: save, disabled: action.busy || !token.trim() }, "Save my token"),
+        conn.connected ? h(ui.Button, { size: "sm", variant: "outline", onClick: disconnect, disabled: action.busy }, "Disconnect my account") : null,
+      ),
+    );
+  }
+
+  // OAuthConnection lets a user connect through Windshift sign-in. The
+  // sign-in runs in a new tab; Windshift sends it back to Kandev, which
+  // keeps the tokens. With an OAuth token Windshift's own user is the agent
+  // it issued the token to, so the user also chooses who Me is.
+  function OAuthConnection({ workspaceId, connection }) {
+    const action = useAction(host);
+    const [waiting, setWaiting] = host.React.useState(false);
+    const { conn, setConn } = connection;
+    const refresh = host.React.useCallback(async () => {
+      const result = await action.run("me.connection.get", { workspaceId });
+      if (result) {
+        setConn(result);
+        if (result.connected) setWaiting(false);
+      }
+    }, [workspaceId]);
+    // Coming back from the sign-in tab refreshes the status.
+    host.React.useEffect(() => {
+      const win = globalThis.window;
+      if (!waiting || !win || typeof win.addEventListener !== "function") return undefined;
+      win.addEventListener("focus", refresh);
+      return () => win.removeEventListener("focus", refresh);
+    }, [waiting, refresh]);
+    async function connect() {
+      const result = await action.run("me.oauth.start", { workspaceId });
+      if (!result || !result.authorize_url) return;
+      const win = globalThis.window;
+      if (win && typeof win.open === "function") win.open(result.authorize_url, "_blank", "noopener,noreferrer");
+      setWaiting(true);
+    }
+    async function disconnect() {
+      const result = await action.run("me.disconnect", { workspaceId });
+      if (result) setConn(result);
+    }
+    if (!conn.oauth_ready && !conn.connected) {
+      return h("p", { className: "text-muted-foreground text-sm" }, "Windshift sign-in is not set up yet. Ask a Kandev administrator to finish the OAuth setup in the Connection section.");
+    }
+    return h(
+      "div",
+      { className: "grid gap-3" },
+      h("p", { className: "text-sm" }, conn.connected
+        ? `Connected as ${conn.name || "your Windshift agent"}. Windshift shows your changes as this agent.`
+        : "Not connected. Browsing Windshift and acting on items here needs your Windshift sign-in."),
+      waiting && !conn.connected ? h("p", { className: "text-muted-foreground text-xs" }, "Finish signing in in the new tab, then come back here.") : null,
+      action.error ? h(ErrorBox, { message: action.error }) : null,
+      h(
+        "div",
+        { className: "flex flex-wrap gap-2" },
+        h(ui.Button, { size: "sm", onClick: connect, disabled: action.busy || !conn.oauth_ready }, conn.connected ? "Reconnect" : "Connect Windshift"),
+        waiting && !conn.connected ? h(ui.Button, { size: "sm", variant: "outline", onClick: refresh, disabled: action.busy }, "I have signed in") : null,
+        conn.connected ? h(ui.Button, { size: "sm", variant: "outline", onClick: disconnect, disabled: action.busy }, "Disconnect my account") : null,
+      ),
+      conn.connected ? h(MeSection, { workspaceId, who: "your OAuth agent" }) : null,
+    );
+  }
+
+  // MyConnectionSection is the user's own part of the settings: who Me is
+  // with a shared token, or their own credential in a per-user workspace.
+  function MyConnectionSection({ workspaceId }) {
+    const connection = useMyConnection(host, workspaceId);
+    if (!connection.ready) return h("p", { className: "text-muted-foreground text-sm" }, "Loading…");
+    if (connection.conn.auth_mode === "user_token") return h(TokenConnection, { workspaceId, connection });
+    if (connection.conn.auth_mode === "user_oauth") return h(OAuthConnection, { workspaceId, connection });
+    return h(MeSection, { workspaceId });
+  }
+
+  // MeSection lets each user choose the Windshift user "Me" stands for in
+  // this workspace. It is optional: without a choice Me is the token's own
+  // Windshift user, who is the token owner, or with OAuth the agent.
+  function MeSection({ workspaceId, who = "the token owner" }) {
+    const facets = useFacets(host, workspaceId, "configured");
+    const choice = useMeIdentity(host, workspaceId);
+    const ownerName = facets && facets.me && facets.me.name;
+    const owner = ownerName ? `${who} (${ownerName})` : who;
+    const bare = who.replace(/^the /, "");
+    const Who = bare.charAt(0).toUpperCase() + bare.slice(1);
+    if (!facets || !choice.ready) return h("p", { className: "text-muted-foreground text-sm" }, `Me shows ${who}'s items until you choose your Windshift user.`);
+    if (facets.users_available === false) {
+      return h(
+        "p",
+        { className: "text-muted-foreground text-sm" },
+        `Me shows ${who}'s items: ${owner}. Add the users:read scope to choose your own Windshift user.`,
+      );
+    }
+    const identity = normalizeMeIdentity(choice.stored, facets.base_url);
+    const users = facets.users || [];
+    const options = [{ value: "", label: ownerName ? `${Who} (${ownerName})` : Who }].concat(users.map((u) => ({ value: String(u.id), label: u.name })));
+    if (identity && !users.some((u) => u.id === identity.id)) options.push({ value: String(identity.id), label: `${identity.name || "Chosen person"} (no longer listed)` });
+
+    async function choose(value) {
+      const user = users.find((u) => String(u.id) === value);
+      const record = value && user ? { v: ME_VERSION, base_url: facets.base_url, id: user.id, name: user.name } : null;
+      const persisted = await choice.save(record);
+      if (!persisted) host.toast?.error?.("Kandev did not store your choice; it is kept for this browser session only.");
+    }
+
+    return h(
+      Field,
+      { id: "windshift-me", label: "Your Windshift user", hint: `Only for you. Me in the item browser and task panel shows this person's items; without a choice it shows ${owner}'s.` },
+      h(Select, { id: "windshift-me", label: "Your Windshift user", value: identity ? String(identity.id) : "", options, onChange: choose }),
+    );
+  }
+
   return function WindshiftSettings({ workspaceId }) {
     const base = useWorkspaceSettings(workspaceId);
     const state = { ...base, workspaceId };
     const [token, setToken] = host.React.useState("");
+    const [removeServiceToken, setRemoveServiceToken] = host.React.useState(false);
+    const [clientSecret, setClientSecret] = host.React.useState("");
+    const tokenState = { token, setToken, removeServiceToken, setRemoveServiceToken, clientSecret, setClientSecret };
     if (!workspaceId) return h("p", null, "Choose a workspace to configure Windshift.");
     if (!base.loaded && base.action.error) return h(ErrorBox, { message: base.action.error, onRetry: base.reload });
     if (!base.loaded) return h("p", { className: "text-muted-foreground text-sm" }, "Loading…");
@@ -1080,10 +1286,11 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
       h(EnableCard, { state }),
       h(HealthBanner, { loaded: base.loaded }),
       base.action.error ? h(ErrorBox, { message: base.action.error }) : null,
-      section("Connection", "These settings apply to this Kandev workspace only.", h(ConnectionSection, { state, token, setToken })),
+      section("Connection", "These settings apply to this Kandev workspace only.", h(ConnectionSection, { state, ...tokenState })),
       section("Automation", "What happens when a linked Kandev task completes.", h(AutomationSection, { state })),
       section("Time booking", "How agent time is measured and rounded.", h(TimeSection, { state })),
-      h(Footer, { state, token, setToken }),
+      h(Footer, { state, ...tokenState }),
+      section("Your Windshift connection", "Only for you, in this workspace.", h(MyConnectionSection, { workspaceId })),
       section("Task presets", "Your own presets for the + Task menu, used in every workspace.", h(PresetsSection)),
     );
   };
@@ -1166,6 +1373,71 @@ function usePresets(host) {
     return writeUserValue(host, ...PRESETS_SCOPE, record);
   }, []);
   return { ...state, save };
+}
+
+// ---------- Who "Me" is (#27) ----------
+
+// Each user may choose the Windshift user "Me" stands for, per Kandev
+// workspace. Without a choice "Me" is the owner of the workspace's token.
+const ME_KEY = "me.identity";
+const ME_VERSION = 1;
+
+// normalizeMeIdentity reads a stored { v, base_url, id, name } choice. It
+// is dropped when it was made for another Windshift URL; baseUrl is
+// undefined while the URL is not known yet.
+export function normalizeMeIdentity(stored, baseUrl) {
+  if (!stored || typeof stored !== "object" || stored.v !== ME_VERSION) return null;
+  if (!Number.isInteger(stored.id) || stored.id < 1 || typeof stored.base_url !== "string") return null;
+  if (baseUrl !== undefined && stored.base_url !== baseUrl) return null;
+  return { id: stored.id, name: typeof stored.name === "string" ? stored.name : "", base_url: stored.base_url };
+}
+
+// useMeIdentity reads and saves the user's "Me" choice for a workspace.
+// save(null) goes back to the token owner.
+function useMeIdentity(host, workspaceId) {
+  const React = host.React;
+  const [state, setState] = React.useState({ stored: null, ready: false });
+  React.useEffect(() => {
+    let alive = true;
+    setState({ stored: null, ready: false });
+    readUserValue(host, "workspace", workspaceId, ME_KEY).then((stored) => {
+      if (alive) setState({ stored, ready: true });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [workspaceId]);
+  const save = React.useCallback(
+    async (record) => {
+      setState({ stored: record, ready: true });
+      return writeUserValue(host, "workspace", workspaceId, ME_KEY, record);
+    },
+    [workspaceId],
+  );
+  return { ...state, save };
+}
+
+// useMyConnection reads the caller's own connection: the workspace's auth
+// mode and, in per-user modes, whether they connected. A failed read counts
+// as a shared workspace, which behaves as before.
+function useMyConnection(host, workspaceId) {
+  const React = host.React;
+  const [state, setState] = React.useState({ conn: { auth_mode: "shared" }, ready: false });
+  React.useEffect(() => {
+    let alive = true;
+    setState({ conn: { auth_mode: "shared" }, ready: false });
+    host.api
+      .invokeAction("me.connection.get", { workspaceId })
+      .then((conn) => conn || { auth_mode: "shared" }, () => ({ auth_mode: "shared" }))
+      .then((conn) => {
+        if (alive) setState({ conn, ready: true });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [workspaceId]);
+  const setConn = React.useCallback((conn) => setState({ conn, ready: true }), []);
+  return { ...state, setConn };
 }
 
 // Simple 24x24 strokes for the preset icons.
@@ -1341,10 +1613,15 @@ function makeItemBrowser(host) {
     );
   }
 
-  function Toolbar({ view, change, facets, compact, defaults }) {
+  function Toolbar({ view, change, facets, compact, defaults, identity, oauth }) {
     const set = (key) => (value) => change((v) => ({ ...v, [key]: value }));
     const usersAvailable = facets ? facets.users_available !== false : false;
-    const me = facets && facets.me && facets.me.name ? `Me (${facets.me.name})` : "Me";
+    const ownerName = facets && facets.me && facets.me.name;
+    const who = oauth ? "OAuth agent" : "token owner";
+    let me = ownerName ? `Me (${who}: ${ownerName})` : `Me (${who})`;
+    if (identity) me = identity.name ? `Me (${identity.name})` : "Me";
+    const shows = oauth ? "the agent Windshift signed you in as" : "the Windshift token's owner";
+    const meHint = identity ? "" : `Me shows the items of ${shows}. Choose your own Windshift user under Windshift settings → Your Windshift connection.`;
     const assigneeOptions = [
       { value: "me", label: me },
       { value: "unassigned", label: "Unassigned" },
@@ -1362,7 +1639,7 @@ function makeItemBrowser(host) {
     });
     const assignee = h(Select, {
       label: "Assignee",
-      title: usersAvailable ? "Assignee" : "Add the users:read scope to the Windshift token to pick other people.",
+      title: usersAvailable ? meHint || "Assignee" : `Add the users:read scope to the Windshift token to pick other people. ${meHint}`.trim(),
       className: TOOL_SELECT,
       value: view.assignee,
       options: assigneeOptions,
@@ -1484,6 +1761,16 @@ function makeItemBrowser(host) {
     const view = compact ? { ...stored.view, scope: "configured" } : stored.view;
     const defaults = defaultView();
     const facets = useFacets(host, workspaceId, view.scope);
+    const meChoice = useMeIdentity(host, workspaceId);
+    const connection = useMyConnection(host, workspaceId);
+    const perUser = isPerUserMode(connection.conn.auth_mode);
+    const ownToken = connection.conn.auth_mode === "user_token";
+    const oauth = connection.conn.auth_mode === "user_oauth";
+    const blocked = perUser && !connection.conn.connected;
+    // With their own API token Me is the user, and a choice made for a
+    // shared token is not sent. A shared or OAuth token's own user is the
+    // token owner or the agent, so the user's choice applies.
+    const identity = ownToken ? { id: 0, name: connection.conn.name || "" } : normalizeMeIdentity(meChoice.stored, facets && facets.base_url ? facets.base_url : undefined);
     const [page, setPage] = React.useState(1);
     const [result, setResult] = React.useState(null);
     const seq = React.useRef(0);
@@ -1495,28 +1782,39 @@ function makeItemBrowser(host) {
       [stored.setView],
     );
 
-    const requestKey = JSON.stringify({ view, page });
+    // The server ignores a choice made for another Windshift URL, so the
+    // first load need not wait for the facets.
+    const body = identity && !ownToken ? { view, page, me_user_id: identity.id, me_base_url: identity.base_url } : { view, page };
+    const requestKey = JSON.stringify(body);
     const load = React.useCallback(async () => {
       const n = ++seq.current;
-      const next = await action.run("items.list", { workspaceId, body: { view, page } });
+      const next = await action.run("items.list", { workspaceId, body });
       if (n === seq.current && next) setResult(next);
     }, [workspaceId, requestKey]);
 
     React.useEffect(() => {
-      if (!stored.ready) return undefined;
+      if (!stored.ready || !meChoice.ready || !connection.ready || blocked) return undefined;
       if (!view.search) {
         load();
         return undefined;
       }
       const timer = setTimeout(load, SEARCH_DELAY_MS);
       return () => clearTimeout(timer);
-    }, [load, stored.ready]);
+    }, [load, stored.ready, meChoice.ready, connection.ready, blocked]);
 
+    if (blocked) {
+      return h(
+        ui.Alert,
+        null,
+        h(ui.AlertTitle, null, "Connect your Windshift account"),
+        h(ui.AlertDescription, null, "This workspace uses each person's own Windshift connection. Add yours under Settings > Integrations > Windshift > Your Windshift connection."),
+      );
+    }
     const items = (result && result.items) || [];
     return h(
       "div",
       { className: "grid w-full gap-3" },
-      h(Toolbar, { view, change, facets, compact, defaults }),
+      h(Toolbar, { view, change, facets, compact, defaults, identity, oauth }),
       action.error ? h(ErrorBox, { message: action.error, onRetry: load }) : null,
       !action.error && result && items.length === 0 ? h("p", { className: "text-muted-foreground text-sm" }, "No items found.") : null,
       h(
@@ -1580,12 +1878,16 @@ export function makeTaskPanel(host) {
     );
   }
 
-  function LinkedView({ taskId, link, item, turns, onUnlinked, onClosed }) {
+  function LinkedView({ taskId, link, item, turns, skipped, onUnlinked, onClosed }) {
     const action = useAction(host);
     const [closing, setClosing] = host.React.useState(false);
+    // The server clears the note once a close or booking runs.
+    const [note, setNote] = host.React.useState(skipped || "");
+    host.React.useEffect(() => setNote(skipped || ""), [skipped]);
     async function book() {
       const result = await action.run("task.book", { taskId });
       if (!result) return;
+      setNote("");
       host.toast?.success?.(result.minutes > 0 ? `Booked ${formatMinutes(result.minutes)} on ${link.item_key}` : "No new agent time to book");
       // Booking fell back to sessions: say so, so the difference is noticed.
       if (result.warning) host.toast?.error?.(result.warning);
@@ -1608,9 +1910,10 @@ export function makeTaskPanel(host) {
       hostLinkNotice(link.host_link)
         ? h("p", { className: "text-xs text-amber-600" }, hostLinkNotice(link.host_link))
         : null,
+      note ? h("p", { className: "text-xs text-amber-600" }, note) : null,
       action.error ? h(ErrorBox, { message: action.error }) : null,
       closing
-        ? h(CloseForm, { taskId, link, onCancel: () => setClosing(false), onDone: (msg) => { setClosing(false); host.toast?.success?.(msg); onClosed?.(); } })
+        ? h(CloseForm, { taskId, link, onCancel: () => setClosing(false), onDone: (msg) => { setClosing(false); setNote(""); host.toast?.success?.(msg); onClosed?.(); } })
         : h("div", { className: "flex flex-wrap gap-2" },
             h(ui.Button, { size: "sm", onClick: () => setClosing(true), disabled: action.busy }, "Close in Windshift"),
             h(ui.Button, { size: "sm", variant: "outline", onClick: book, disabled: action.busy }, "Book agent time"),
@@ -1660,7 +1963,7 @@ export function makeTaskPanel(host) {
     if (!state) return h("p", { className: "p-3 text-sm" }, "Loading…");
     // Windshift was turned off for the task's workspace: show nothing.
     if (state.enabled === false) return null;
-    if (state.link) return h("div", { className: "p-3" }, h(LinkedView, { taskId, link: state.link, item: state.item, turns: state.turns, onClosed: refreshStatus, onUnlinked: () => { statusSeq.current++; setState((prev) => ({ ...prev, link: null, item: null })); } }));
+    if (state.link) return h("div", { className: "p-3" }, h(LinkedView, { taskId, link: state.link, item: state.item, turns: state.turns, skipped: state.skipped, onClosed: refreshStatus, onUnlinked: () => { statusSeq.current++; setState((prev) => ({ ...prev, link: null, item: null })); } }));
     return h(
       "div",
       { className: "grid gap-3 p-3" },

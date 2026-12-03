@@ -259,6 +259,20 @@ test("task panel links an item, books time, and closes it", async () => {
   assert.deepEqual(toasts.at(-1), ["success", "WEB-12 closed"]);
 });
 
+test("task panel shows why automatic close and booking were skipped until a booking runs", async () => {
+  const note = "Automatic close and booking were skipped: the task's owner has not connected Windshift and no service token is set. Close or book it here once you are connected.";
+  const link = { item_id: 42, item_key: "WEB-12", item_title: "Fix login", item_url: "https://w/42" };
+  const { host } = fakeHost({
+    "task.get": () => ({ link, skipped: note }),
+    "task.book": { minutes: 30, entries: [] },
+  });
+  const root = (await render(React.createElement(bundle.makeTaskPanel(host), { taskId: "task-1", panelId: "p" }))).root;
+  assert.ok(textOf(root).includes(note));
+  await act(async () => button(root, "Book agent time").props.onClick());
+  await settle();
+  assert.ok(!textOf(root).includes(note), "a booking that ran clears the note");
+});
+
 test("task panel shows action errors", async () => {
   const { host } = fakeHost({
     "task.get": () => {
@@ -697,6 +711,7 @@ const FACETS = {
   users: [{ id: 5, name: "Ada Lovelace", avatar_url: "" }],
   users_available: true,
   me: { id: 5, name: "Ada Lovelace" },
+  base_url: "https://windshift.example.com",
 };
 
 const RICH_ITEM = {
@@ -850,6 +865,264 @@ test("the assignee filter offers only Me, Unassigned and Anyone without users:re
   const options = select.findAll((n) => n.type === "option").map((n) => n.props.value);
   assert.deepEqual(options, ["me", "unassigned", "anyone"]);
   assert.match(select.props.title, /users:read/);
+});
+
+// ---------- Who "Me" is (#27) ----------
+
+function meStorage(identity, sets = []) {
+  return {
+    get: async (scope, scopeId, key) => (scope === "workspace" && key === "me.identity" && identity ? { key, value: identity, updatedAt: "x" } : undefined),
+    set: async (...args) => { sets.push(args); return { updatedAt: "y" }; },
+  };
+}
+
+const GRACE = { v: 1, base_url: "https://windshift.example.com", id: 9, name: "Grace Hopper" };
+
+test("Me is the token owner until the user chooses, and the filter says so", async () => {
+  const { host, calls } = browseHost();
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  assert.deepEqual(listCalls(calls)[0].body, { view: DEFAULT_VIEW, page: 1 }, "no Me choice is sent");
+  const select = byLabel(root, "Assignee");
+  const me = select.find((n) => n.type === "option" && n.props.value === "me");
+  assert.equal(textOf(me), "Me (token owner: Ada Lovelace)");
+  assert.match(select.props.title, /token's owner/);
+  assert.match(select.props.title, /Your Windshift connection/);
+});
+
+test("a chosen Windshift user is sent with the list and named in the filter", async () => {
+  const { host, calls } = browseHost({}, { storage: meStorage(GRACE) });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const lists = listCalls(calls);
+  assert.equal(lists.length, 1, "one load, after the choice is read");
+  assert.deepEqual(lists[0].body, { view: DEFAULT_VIEW, page: 1, me_user_id: 9, me_base_url: "https://windshift.example.com" });
+  const me = byLabel(root, "Assignee").find((n) => n.type === "option" && n.props.value === "me");
+  assert.equal(textOf(me), "Me (Grace Hopper)");
+});
+
+test("a choice made for another Windshift URL is not shown as Me", async () => {
+  const { host } = browseHost({}, { storage: meStorage({ ...GRACE, base_url: "https://old.example.com" }) });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const me = byLabel(root, "Assignee").find((n) => n.type === "option" && n.props.value === "me");
+  assert.equal(textOf(me), "Me (token owner: Ada Lovelace)");
+});
+
+test("normalizeMeIdentity only accepts a well-formed choice for the current URL", () => {
+  assert.deepEqual(bundle.normalizeMeIdentity(GRACE, "https://windshift.example.com"), { id: 9, name: "Grace Hopper", base_url: "https://windshift.example.com" });
+  assert.deepEqual(bundle.normalizeMeIdentity(GRACE, undefined), { id: 9, name: "Grace Hopper", base_url: "https://windshift.example.com" }, "URL not known yet");
+  assert.equal(bundle.normalizeMeIdentity(GRACE, "https://other.example.com"), null);
+  assert.equal(bundle.normalizeMeIdentity({ ...GRACE, v: 2 }, undefined), null);
+  assert.equal(bundle.normalizeMeIdentity({ ...GRACE, id: 0 }, undefined), null);
+  assert.equal(bundle.normalizeMeIdentity({ ...GRACE, id: "9" }, undefined), null);
+  assert.equal(bundle.normalizeMeIdentity(null, undefined), null);
+});
+
+test("settings let each user choose who Me is, or go back to the token owner", async () => {
+  const sets = [];
+  const { host } = fakeHost({
+    "settings.get": savedSettings,
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+    "items.facets": { ...FACETS, users: [{ id: 5, name: "Ada Lovelace" }, { id: 9, name: "Grace Hopper" }] },
+  }, { storage: meStorage(null, sets) });
+  const root = (await render(React.createElement(bundle.makeSettingsPage(host), { workspaceId: "ws-b" }))).root;
+  const select = byLabel(root, "Your Windshift user");
+  const options = select.findAll((n) => n.type === "option").map((n) => [n.props.value, textOf(n)]);
+  assert.deepEqual(options, [["", "Token owner (Ada Lovelace)"], ["5", "Ada Lovelace"], ["9", "Grace Hopper"]]);
+  assert.equal(select.props.value, "");
+
+  await act(async () => select.props.onChange({ target: { value: "9" } }));
+  await settle();
+  assert.deepEqual(sets.at(-1), ["workspace", "ws-b", "me.identity", GRACE]);
+  assert.equal(byLabel(root, "Your Windshift user").props.value, "9");
+
+  await act(async () => byLabel(root, "Your Windshift user").props.onChange({ target: { value: "" } }));
+  await settle();
+  assert.deepEqual(sets.at(-1), ["workspace", "ws-b", "me.identity", null], "the token owner clears the choice");
+});
+
+test("without users:read the settings explain that Me is the token owner", async () => {
+  const { host } = fakeHost({
+    "settings.get": savedSettings,
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+    "items.facets": { ...FACETS, users: [], users_available: false, me: null },
+  }, { storage: meStorage(null) });
+  const root = (await render(React.createElement(bundle.makeSettingsPage(host), { workspaceId: "ws-b" }))).root;
+  assert.throws(() => byLabel(root, "Your Windshift user"), "no picker without users:read");
+  assert.match(textOf(root), /users:read/);
+  assert.match(textOf(root), /Me shows the token owner's items/);
+});
+
+// ---------- Connection modes ----------
+
+test("the save payload carries the connection mode and an explicit service-token removal", () => {
+  const draft = { ...bundle.defaultDraft("UTC"), base_url: "https://w", windshift_workspace_id: 7 };
+  assert.equal(draft.auth_mode, "shared");
+  assert.equal(bundle.buildSettingsPayload(draft, "").remove_service_token, undefined);
+  const payload = bundle.buildSettingsPayload({ ...draft, auth_mode: "user_token" }, "", { removeServiceToken: true });
+  assert.equal(payload.settings.auth_mode, "user_token");
+  assert.equal(payload.remove_service_token, true);
+});
+
+test("admins choose the connection mode; the token becomes an optional service token", async () => {
+  const { host, calls } = fakeHost({
+    "settings.get": savedSettings,
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+    "settings.save": (input) => ({ ...savedSettings, settings: input.body.settings }),
+  });
+  const root = (await render(React.createElement(bundle.makeSettingsPage(host), { workspaceId: "ws-a" }))).root;
+  const mode = root.find((n) => n.type === "select" && n.props.id === "windshift-auth-mode");
+  assert.deepEqual(mode.findAll((n) => n.type === "option").map((n) => n.props.value), ["shared", "user_token", "user_oauth"]);
+  assert.match(textOf(root), /API token/);
+
+  await act(async () => mode.props.onChange({ target: { value: "user_token" } }));
+  await settle();
+  assert.match(textOf(root), /Service token \(optional\)/);
+  const remove = root.find((n) => n.props.role === "switch" && n.props.id === "windshift-remove-service-token");
+  await act(async () => remove.props.onChange({ target: { checked: true } }));
+  await act(async () => root.find((n) => n.type === "button" && textOf(n) === "Save").props.onClick());
+  await settle();
+  const save = calls.find((c) => c.key === "settings.save");
+  assert.equal(save.body.settings.auth_mode, "user_token");
+  assert.equal(save.body.remove_service_token, true);
+});
+
+test("in per-user token mode each user saves and disconnects their own token", async () => {
+  let connected = false;
+  const { host, calls } = fakeHost({
+    "settings.get": { ...savedSettings, settings: { ...savedSettings.settings, auth_mode: "user_token" } },
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+    "me.connection.get": () => ({ auth_mode: "user_token", configured: true, connected }),
+    "me.token.save": () => { connected = true; return { auth_mode: "user_token", configured: true, connected: true, kind: "token", name: "Ada" }; },
+    "me.disconnect": () => { connected = false; return { auth_mode: "user_token", configured: true, connected: false }; },
+  });
+  const root = (await render(React.createElement(bundle.makeSettingsPage(host), { workspaceId: "ws-a" }))).root;
+  assert.match(textOf(root), /Not connected/);
+  assert.throws(() => byLabel(root, "Your Windshift user"), "no Me picker: the token decides who Me is");
+
+  const input = byLabel(root, "Your Windshift API token");
+  await act(async () => input.props.onChange({ target: { value: " crw_ada " } }));
+  await act(async () => button(root, "Save my token").props.onClick());
+  await settle();
+  assert.deepEqual(calls.find((c) => c.key === "me.token.save").body, { token: "crw_ada" });
+  assert.match(textOf(root), /Connected as Ada/);
+  assert.equal(byLabel(root, "Your Windshift API token").props.value, "", "the field is cleared");
+
+  await act(async () => button(root, "Disconnect my account").props.onClick());
+  await settle();
+  assert.ok(calls.some((c) => c.key === "me.disconnect"));
+  assert.match(textOf(root), /Not connected/);
+});
+
+test("the browser asks a user without a connection to connect, and lists nothing", async () => {
+  const { host, calls } = browseHost({ "me.connection.get": { auth_mode: "user_token", configured: true, connected: false } });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  assert.equal(listCalls(calls).length, 0);
+  assert.match(textOf(root), /Connect your Windshift account/);
+  assert.match(textOf(root), /Your Windshift connection/);
+});
+
+test("with their own connection a user's list sends no Me choice", async () => {
+  const { host, calls } = browseHost(
+    { "me.connection.get": { auth_mode: "user_token", configured: true, connected: true, kind: "token", name: "Grace Hopper" } },
+    { storage: meStorage(GRACE) },
+  );
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  assert.deepEqual(listCalls(calls)[0].body, { view: DEFAULT_VIEW, page: 1 });
+  const me = byLabel(root, "Assignee").find((n) => n.type === "option" && n.props.value === "me");
+  assert.equal(textOf(me), "Me (Grace Hopper)");
+});
+
+// ---------- OAuth ----------
+
+const REDIRECT_SUFFIX = "/api/plugins/kandev-plugin-windshift/webhooks/oauth-callback";
+
+test("admins set up OAuth with the redirect address Kandev shows", async () => {
+  const { host, calls } = fakeHost({
+    "settings.get": savedSettings,
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+    "settings.save": (input) => ({ ...savedSettings, settings: input.body.settings, oauth_secret_set: true }),
+  });
+  host.api.baseUrl = "https://kandev.example.com/";
+  const root = (await render(React.createElement(bundle.makeSettingsPage(host), { workspaceId: "ws-a" }))).root;
+  await act(async () => root.find((n) => n.type === "select" && n.props.id === "windshift-auth-mode").props.onChange({ target: { value: "user_oauth" } }));
+  await settle();
+  const redirect = root.find((n) => n.type === "input" && n.props.id === "windshift-oauth-redirect");
+  assert.equal(redirect.props.value, "https://kandev.example.com" + REDIRECT_SUFFIX);
+  assert.equal(redirect.props.readOnly, true);
+  assert.match(textOf(root), /OAuth clients/);
+  await act(async () => root.find((n) => n.type === "input" && n.props.id === "windshift-oauth-client-id").props.onChange({ target: { value: " kandev " } }));
+  await act(async () => root.find((n) => n.type === "input" && n.props.id === "windshift-oauth-client-secret").props.onChange({ target: { value: "s3cret" } }));
+  await act(async () => root.find((n) => n.type === "button" && textOf(n) === "Save").props.onClick());
+  await settle();
+  const save = calls.find((c) => c.key === "settings.save");
+  assert.equal(save.body.settings.auth_mode, "user_oauth");
+  assert.equal(save.body.settings.oauth_client_id, "kandev");
+  assert.equal(save.body.settings.oauth_redirect_uri, "https://kandev.example.com" + REDIRECT_SUFFIX);
+  assert.equal(save.body.oauth_client_secret, "s3cret");
+  assert.equal(root.find((n) => n.type === "input" && n.props.id === "windshift-oauth-client-secret").props.value, "", "the secret field is cleared after saving");
+});
+
+function oauthSettingsHost(connection, extra = {}) {
+  return fakeHost({
+    "settings.get": { ...savedSettings, settings: { ...savedSettings.settings, auth_mode: "user_oauth", oauth_client_id: "kandev", oauth_redirect_uri: "https://k" + REDIRECT_SUFFIX } },
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+    "items.facets": { ...FACETS, me: { id: 31, name: "Ada's Kandev agent" } },
+    "me.connection.get": connection,
+    ...extra,
+  }, { storage: meStorage(null) });
+}
+
+test("users connect through Windshift sign-in in a new tab", async () => {
+  let connected = false;
+  const opened = [];
+  globalThis.window.open = (...args) => { opened.push(args); return null; };
+  try {
+    const { host, calls } = oauthSettingsHost(() => ({ auth_mode: "user_oauth", configured: true, oauth_ready: true, connected, ...(connected ? { kind: "oauth", name: "Ada's Kandev agent" } : {}) }), {
+      "me.oauth.start": { authorize_url: "https://windshift.example.com/oauth/authorize?state=x" },
+    });
+    const root = (await render(React.createElement(bundle.makeSettingsPage(host), { workspaceId: "ws-a" }))).root;
+    assert.match(textOf(root), /Not connected/);
+    await act(async () => button(root, "Connect Windshift").props.onClick());
+    await settle();
+    assert.ok(calls.some((c) => c.key === "me.oauth.start"));
+    assert.deepEqual(opened[0], ["https://windshift.example.com/oauth/authorize?state=x", "_blank", "noopener,noreferrer"]);
+
+    connected = true;
+    await act(async () => button(root, "I have signed in").props.onClick());
+    await settle();
+    assert.match(textOf(root), /Connected as Ada's Kandev agent/);
+    assert.ok(byLabel(root, "Your Windshift user"), "Me is chosen here: an OAuth token's own user is the agent");
+  } finally {
+    delete globalThis.window.open;
+  }
+});
+
+test("users are told when OAuth is not set up yet", async () => {
+  const { host } = oauthSettingsHost({ auth_mode: "user_oauth", configured: true, oauth_ready: false, connected: false });
+  const root = (await render(React.createElement(bundle.makeSettingsPage(host), { workspaceId: "ws-a" }))).root;
+  assert.match(textOf(root), /administrator/);
+  assert.throws(() => button(root, "Connect Windshift"));
+});
+
+test("in OAuth mode the filter names the agent until the user chooses who Me is", async () => {
+  const conn = { "me.connection.get": { auth_mode: "user_oauth", configured: true, oauth_ready: true, connected: true, kind: "oauth", name: "Ada's Kandev agent" } };
+  const facets = { "items.facets": { ...FACETS, me: { id: 31, name: "Ada's Kandev agent" } } };
+  let { host, calls } = browseHost({ ...conn, ...facets });
+  let root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  let me = byLabel(root, "Assignee").find((n) => n.type === "option" && n.props.value === "me");
+  assert.equal(textOf(me), "Me (OAuth agent: Ada's Kandev agent)");
+  assert.deepEqual(listCalls(calls)[0].body, { view: DEFAULT_VIEW, page: 1 });
+
+  ({ host, calls } = browseHost({ ...conn, ...facets }, { storage: meStorage(GRACE) }));
+  root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  assert.deepEqual(listCalls(calls)[0].body, { view: DEFAULT_VIEW, page: 1, me_user_id: 9, me_base_url: "https://windshift.example.com" });
+  me = byLabel(root, "Assignee").find((n) => n.type === "option" && n.props.value === "me");
+  assert.equal(textOf(me), "Me (Grace Hopper)");
 });
 
 test("the view persists per user through host storage, without the search", async () => {

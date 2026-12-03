@@ -51,6 +51,7 @@ func TestItemsFacetsForTheConfiguredWorkspace(t *testing.T) {
 	assert.Equal(t, true, out["users_available"])
 	assert.Equal(t, []any{map[string]any{"id": float64(5), "name": "Ada", "avatar_url": "https://windshift.example.com/a/5.png"}}, out["users"])
 	assert.Equal(t, map[string]any{"id": float64(5), "name": "Ada"}, out["me"])
+	assert.Equal(t, "https://windshift.example.com", out["base_url"], "lets the UI drop a Me choice made for another Windshift")
 }
 
 func TestItemsFacetsAcrossAllWorkspacesMergesByName(t *testing.T) {

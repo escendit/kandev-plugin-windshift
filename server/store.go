@@ -40,6 +40,22 @@ const (
 
 var allowedIncrements = []int{5, 10, 15, 30, 60}
 
+// AuthMode says whose Windshift credentials the plugin uses in a workspace.
+type AuthMode string
+
+const (
+	// AuthShared uses one workspace token for everyone (the default).
+	AuthShared AuthMode = "shared"
+	// AuthUserToken uses each user's own Windshift API token.
+	AuthUserToken AuthMode = "user_token"
+	// AuthUserOAuth uses each user's Windshift OAuth sign-in.
+	AuthUserOAuth AuthMode = "user_oauth"
+)
+
+// PerUser reports whether users bring their own Windshift credentials. The
+// workspace token is then an optional service token for background work.
+func (m AuthMode) PerUser() bool { return m == AuthUserToken || m == AuthUserOAuth }
+
 // WorkspaceSettings is one Kandev workspace's Windshift configuration. The
 // API token is stored separately as a plugin secret.
 type WorkspaceSettings struct {
@@ -56,6 +72,22 @@ type WorkspaceSettings struct {
 	RoundingMode           RoundingMode `json:"rounding_mode"`
 	DefaultTimeProjectID   int          `json:"default_time_project_id"`
 	Timezone               string       `json:"timezone"`
+	// AuthMode is empty in settings saved before modes existed; Mode()
+	// reads it as shared.
+	AuthMode AuthMode `json:"auth_mode,omitempty"`
+	// OAuthClientID and OAuthRedirectURI describe the OAuth client a
+	// Windshift administrator registered for Kandev (user_oauth mode). The
+	// client secret is a plugin secret.
+	OAuthClientID    string `json:"oauth_client_id,omitempty"`
+	OAuthRedirectURI string `json:"oauth_redirect_uri,omitempty"`
+}
+
+// Mode returns the workspace's auth mode.
+func (s WorkspaceSettings) Mode() AuthMode {
+	if s.AuthMode == "" {
+		return AuthShared
+	}
+	return s.AuthMode
 }
 
 // DefaultSettings returns the settings a new workspace starts with.
@@ -78,6 +110,18 @@ func (s WorkspaceSettings) Validate() error {
 	if s.WindshiftWorkspaceID <= 0 {
 		return errors.New("choose a Windshift workspace")
 	}
+	switch s.Mode() {
+	case AuthShared, AuthUserToken:
+	case AuthUserOAuth:
+		if strings.TrimSpace(s.OAuthClientID) == "" {
+			return errors.New("enter the OAuth client id from Windshift")
+		}
+		if err := validateRedirectURI(s.OAuthRedirectURI); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unknown connection mode %q", s.AuthMode)
+	}
 	switch s.TimeSource {
 	case TimeSourceSessions, TimeSourceTurns:
 	default:
@@ -92,6 +136,21 @@ func (s WorkspaceSettings) Validate() error {
 	// "Local" would mean the plugin server's zone, not the user's.
 	if _, err := time.LoadLocation(s.Timezone); err != nil || s.Timezone == "" || s.Timezone == "Local" {
 		return fmt.Errorf("unknown timezone %q", s.Timezone)
+	}
+	return nil
+}
+
+// validateRedirectURI checks the OAuth callback address Kandev showed the
+// administrator: an absolute https URL (http only on localhost).
+func validateRedirectURI(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return errors.New("the OAuth redirect URI must be the absolute address shown in the settings")
+	}
+	host := u.Hostname()
+	local := host == "localhost" || net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback()
+	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
+		return errors.New("the OAuth redirect URI must use https")
 	}
 	return nil
 }
@@ -128,8 +187,11 @@ type TaskLink struct {
 	ItemID               int    `json:"item_id"`
 	ItemKey              string `json:"item_key"`
 	ItemTitle            string `json:"item_title"`
-	ItemURL              string `json:"item_url"`
-	TimeProjectID        int    `json:"time_project_id"`
+	// LinkedBy is the host-verified Kandev actor who linked the task. With
+	// per-user credentials, background work acts as this user.
+	LinkedBy      string `json:"linked_by,omitempty"`
+	ItemURL       string `json:"item_url"`
+	TimeProjectID int    `json:"time_project_id"`
 	// HostLink is the outcome of linking the task to the item in Kandev's
 	// source-issue contract; nil until it was tried.
 	HostLink *HostLink `json:"host_link,omitempty"`
@@ -157,7 +219,14 @@ type Ledger struct {
 	TurnOutages    map[string]int `json:"turn_outages,omitempty"`
 	WorklogIDs     []int          `json:"worklog_ids"`
 	CompletedSteps []string       `json:"completed_steps"`
+	// Skipped says why automatic close and booking did nothing, for the
+	// task panel. Cleared by the next close or booking that runs.
+	Skipped string `json:"skipped,omitempty"`
 }
+
+// skippedOwnerNotConnected is the task panel note when per-user automation
+// found nobody to act as.
+const skippedOwnerNotConnected = "Automatic close and booking were skipped: the task's owner has not connected Windshift and no service token is set. Close or book it here once you are connected."
 
 // MarkStep records a finished side effect, keeping only recent steps.
 func (l *Ledger) MarkStep(key string) {
@@ -320,9 +389,13 @@ func (s Store) Enabled(ctx context.Context, workspaceID string) (bool, error) {
 	if err != nil || found {
 		return flag.Enabled, err
 	}
-	_, configured, err := s.LoadSettings(ctx, workspaceID)
+	settings, configured, err := s.LoadSettings(ctx, workspaceID)
 	if err != nil || !configured {
 		return false, err
+	}
+	if settings.Mode().PerUser() {
+		// Users bring their own credentials; no workspace token is needed.
+		return true, nil
 	}
 	token, err := s.Token(ctx, workspaceID)
 	return token != "", err
@@ -349,6 +422,9 @@ func (s Store) Disconnect(ctx context.Context, workspaceID string) error {
 		return err
 	}
 	if err := s.Host.DeleteSecret(ctx, tokenSecretKey(workspaceID)); err != nil {
+		return err
+	}
+	if err := s.Host.DeleteSecret(ctx, oauthClientSecretKey(workspaceID)); err != nil {
 		return err
 	}
 	return s.Host.DeleteState(ctx, stateScopeWorkspace, workspaceID, settingsKey)

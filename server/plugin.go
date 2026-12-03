@@ -17,6 +17,10 @@ type windshiftPlugin struct {
 	now       func() time.Time
 	taskLocks taskLocks
 	facets    facetCache
+	// oauthMu guards each workspace's list of started sign-ins.
+	oauthMu sync.Mutex
+	// oauthLocks serializes OAuth refreshes per user and workspace.
+	oauthLocks taskLocks
 }
 
 // taskLocks serializes work on one task. Closing and booking read the task
@@ -73,7 +77,7 @@ func newWindshiftPlugin() *windshiftPlugin {
 func (p *windshiftPlugin) store() Store { return Store{Host: p.Host()} }
 
 func (p *windshiftPlugin) completion() *CompletionService {
-	return &CompletionService{Store: p.store(), NewClient: p.newClient, Now: p.now, LockTask: p.taskLocks.lock}
+	return &CompletionService{Store: p.store(), NewClient: p.newClient, Now: p.now, LockTask: p.taskLocks.lock, Credential: p.taskCredential}
 }
 
 // OnEvent handles task.state_changed deliveries. A returned error asks

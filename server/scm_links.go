@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/kdlbs/kandev/pluginsdk"
 )
 
 const (
@@ -40,9 +42,9 @@ var scmLinkTypes = map[string]bool{"branch": true, "pull_request": true, "commit
 // the prefill, so any failure (Windshift 0.9.6 and older have no such route)
 // yields an empty list instead of failing the draft. Call it only for an item
 // that already passed the configured-workspace check.
-func (p *windshiftPlugin) itemSCMLinks(ctx context.Context, workspaceID string, itemID int) []scmLinkView {
+func (p *windshiftPlugin) itemSCMLinks(ctx context.Context, actx pluginsdk.VerifiedActionContext, itemID int) []scmLinkView {
 	views := []scmLinkView{}
-	client, _, err := p.workspaceClient(ctx, workspaceID)
+	client, _, err := p.clientFor(ctx, actx)
 	if err != nil {
 		return views
 	}

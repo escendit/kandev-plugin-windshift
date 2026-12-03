@@ -116,3 +116,15 @@ func TestBrowseViewWorkspaceID(t *testing.T) {
 	require.NoError(t, v.normalize())
 	assert.Equal(t, 9, v.workspaceID(7), "a chosen workspace")
 }
+
+func TestBuildQLResolvesMeToTheChosenWindshiftUser(t *testing.T) {
+	v := browseView{Assignee: "me", Search: "WEB-"}
+	require.NoError(t, v.normalize())
+	v.meUserID = 42
+	assert.Equal(t, `assignee = 42 AND workspaceKey = "WEB"`, v.ql())
+
+	other := browseView{Assignee: "user:7"}
+	require.NoError(t, other.normalize())
+	other.meUserID = 42
+	assert.Equal(t, `assignee = 7`, other.ql(), "only Me follows the chosen user")
+}

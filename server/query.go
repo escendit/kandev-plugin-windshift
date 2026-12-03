@@ -25,9 +25,10 @@ const (
 type browseView struct {
 	// Scope is "configured", "all", or a Windshift workspace id.
 	Scope string `json:"scope"`
-	// Assignee is "me" (the token's owner), "unassigned", "anyone" or
-	// "user:<id>". "me" stays a mode, not an id, so what it resolves to can
-	// change later (#27) without touching stored views.
+	// Assignee is "me", "unassigned", "anyone" or "user:<id>". "me" stays a
+	// mode, not an id, so stored views keep working whoever "me" turns out
+	// to be: the Windshift user the browsing Kandev user chose (meUserID),
+	// or else the token's owner (#27).
 	Assignee   string   `json:"assignee"`
 	Types      []string `json:"types"`
 	Statuses   []string `json:"statuses"`
@@ -36,6 +37,11 @@ type browseView struct {
 	Sort   string `json:"sort"`
 	Order  string `json:"order"`
 	Search string `json:"search"`
+
+	// meUserID is the Windshift user "me" stands for, when the browsing
+	// user chose one. Zero means the token's owner. It is not part of the
+	// stored view.
+	meUserID int
 }
 
 var sortFields = map[string]string{
@@ -131,6 +137,8 @@ func cleanNames(names []string) ([]string, error) {
 func (v browseView) ql() string {
 	var clauses []string
 	switch {
+	case v.Assignee == "me" && v.meUserID > 0:
+		clauses = append(clauses, "assignee = "+strconv.Itoa(v.meUserID))
 	case v.Assignee == "me":
 		clauses = append(clauses, "assignee = currentUser()")
 	case v.Assignee == "unassigned":
