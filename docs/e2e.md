@@ -140,6 +140,31 @@ changes status.
    - More than 24h of parallel sessions on one day give one worklog per session
      at its own start time, all within that day, and Windshift accepts them.
 
+8. **Me and connection modes** (needs a second Kandev user and `users:read`)
+   - Shared token: the filter reads "Me (token owner: …)". User B chooses
+     their Windshift user under **Your Windshift connection**: B's **Me**
+     lists B's items; user A's **Me** still lists the token owner's. Changing
+     the Windshift URL drops B's choice.
+   - **Each user's own API token**: user B, not connected, sees "Connect
+     your Windshift account" on the Windshift page and in the task panel's
+     list. B saves a personal token: the list shows what B can see, **Me**
+     is B, and a comment from **Close in Windshift** shows as B in Windshift.
+     **Disconnect my account** brings the prompt back.
+   - With no service token, link a task as A and complete it while A is not
+     connected: nothing is written to Windshift and the task panel says why.
+     Connect A and complete again: it closes and books as A.
+9. **Windshift sign-in (OAuth)**: set up as in [oauth-setup.md](oauth-setup.md)
+   - **Connect Windshift** opens Windshift's consent page; allowing it shows
+     "Your Windshift account is connected" and the settings say "Connected
+     as <agent>". Browsing works with the OAuth token.
+   - Check what Windshift shows for a comment and a worklog made through
+     Kandev (expected: the user's agent). Check that the filter reads
+     "Me (OAuth agent: …)" until the user chooses their Windshift user.
+   - Reload the callback tab: "expired or was already used". Deny on the
+     consent page: "did not grant access".
+   - Wait more than an hour (or shorten the access token lifetime) and
+     browse again: the token is refreshed without a new sign-in.
+
 ## Results
 
 | Date | Kandev | Windshift | Plugin | Steps passed | Notes |

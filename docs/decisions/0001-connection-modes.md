@@ -27,8 +27,15 @@ A workspace administrator chooses a **connection mode** (`auth_mode`):
    so. A client-supplied id grants nothing: any user may already filter by
    `user:<id>`.
 2. `user_token`: each user's own Windshift API token.
-3. `user_oauth`: each user's own Windshift OAuth sign-in (see the OAuth setup
-   guide).
+3. `user_oauth`: each user's own Windshift OAuth sign-in (see
+   [oauth-setup.md](../oauth-setup.md)). Authorization code with PKCE,
+   through the public `oauth-callback` webhook with single-use, expiring
+   state; refreshes are serialized per user because Windshift rotates
+   refresh tokens and revokes the family on replay. Windshift issues OAuth
+   tokens to a per-user agent (`currentUser()`, `/users/me` and userinfo all
+   name the agent), so **Me** follows the user's choice as in `shared`, and
+   Windshift attributes changes to the agent. We accepted this knowing it;
+   per-user API tokens remain the way to act as the person.
 
 Per-user credentials are plugin secrets keyed
 `workspace.<id>.user.<sha256(actor)>.cred`, bound to the Windshift URL and

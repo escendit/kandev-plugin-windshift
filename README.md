@@ -162,12 +162,17 @@ session times, as the settings page says.
 An administrator picks one under **Settings > Integrations > Windshift >
 Connection mode**:
 
-| | Shared workspace token (default) | Each user's own API token |
-|---|---|---|
-| Who sets it up | An administrator pastes one token | Each user pastes their own token |
-| **Me** | The user's chosen Windshift user, else the token owner | The user |
-| Windshift shows changes as | The token owner | The user who made them |
-| What a user sees | What the token owner can see | What they can see |
+| | Shared workspace token (default) | Each user's own API token | Each user signs in to Windshift (OAuth) |
+|---|---|---|---|
+| Who sets it up | An administrator pastes one token | Each user pastes their own token | A Windshift administrator registers Kandev; each user clicks **Connect Windshift** |
+| **Me** | The user's chosen Windshift user, else the token owner | The user | The user's chosen Windshift user, else their agent |
+| Windshift shows changes as | The token owner | The user who made them | The user's Windshift agent |
+| What a user sees | What the token owner can see | What they can see | What they can see |
+
+**Windshift sign-in (OAuth)** is set up in
+[docs/oauth-setup.md](docs/oauth-setup.md). Windshift issues OAuth tokens to a
+per-user agent that has the user's permissions, so changes show as that agent
+and each user chooses who **Me** is.
 
 **Per-user tokens.** Each user, in Windshift, opens their profile, then **API
 tokens**, creates a token with the scopes below, and pastes it under
@@ -190,6 +195,8 @@ them to.
   same order.
 - Switching from a shared token keeps it as the service token. Changing the
   Windshift URL makes every user connect again.
+- The service token, the per-user automation order and the connect prompt
+  work the same way with Windshift sign-in.
 
 ## Windshift token scopes
 
@@ -226,6 +233,10 @@ the token owner.
   linking, closing and booking act as the token owner. Use per-user tokens to
   act as each user; see
   [#27](https://github.com/escendit/kandev-plugin-windshift/issues/27).
+- **Windshift sign-in (OAuth)**: Windshift attributes changes to the user's
+  OAuth agent, not the user, and **Me** needs each user's choice. Windshift
+  does not let Kandev revoke a sign-in; **Disconnect my account** only
+  forgets the tokens in Kandev.
 - A key search matches every key it starts, e.g. `WEB-1` finds `WEB-1`,
   `WEB-12` and `WEB-140`; it does not search titles or text for the key.
 - With **All workspaces**, filter choices come from the first 25 Windshift
