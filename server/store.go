@@ -40,6 +40,22 @@ const (
 
 var allowedIncrements = []int{5, 10, 15, 30, 60}
 
+// AuthMode says whose Windshift credentials the plugin uses in a workspace.
+type AuthMode string
+
+const (
+	// AuthShared uses one workspace token for everyone (the default).
+	AuthShared AuthMode = "shared"
+	// AuthUserToken uses each user's own Windshift API token.
+	AuthUserToken AuthMode = "user_token"
+	// AuthUserOAuth uses each user's Windshift OAuth sign-in.
+	AuthUserOAuth AuthMode = "user_oauth"
+)
+
+// PerUser reports whether users bring their own Windshift credentials. The
+// workspace token is then an optional service token for background work.
+func (m AuthMode) PerUser() bool { return m == AuthUserToken || m == AuthUserOAuth }
+
 // WorkspaceSettings is one Kandev workspace's Windshift configuration. The
 // API token is stored separately as a plugin secret.
 type WorkspaceSettings struct {
@@ -56,6 +72,17 @@ type WorkspaceSettings struct {
 	RoundingMode           RoundingMode `json:"rounding_mode"`
 	DefaultTimeProjectID   int          `json:"default_time_project_id"`
 	Timezone               string       `json:"timezone"`
+	// AuthMode is empty in settings saved before modes existed; Mode()
+	// reads it as shared.
+	AuthMode AuthMode `json:"auth_mode,omitempty"`
+}
+
+// Mode returns the workspace's auth mode.
+func (s WorkspaceSettings) Mode() AuthMode {
+	if s.AuthMode == "" {
+		return AuthShared
+	}
+	return s.AuthMode
 }
 
 // DefaultSettings returns the settings a new workspace starts with.
@@ -77,6 +104,11 @@ func (s WorkspaceSettings) Validate() error {
 	}
 	if s.WindshiftWorkspaceID <= 0 {
 		return errors.New("choose a Windshift workspace")
+	}
+	switch s.Mode() {
+	case AuthShared, AuthUserToken, AuthUserOAuth:
+	default:
+		return fmt.Errorf("unknown connection mode %q", s.AuthMode)
 	}
 	switch s.TimeSource {
 	case TimeSourceSessions, TimeSourceTurns:
@@ -128,8 +160,11 @@ type TaskLink struct {
 	ItemID               int    `json:"item_id"`
 	ItemKey              string `json:"item_key"`
 	ItemTitle            string `json:"item_title"`
-	ItemURL              string `json:"item_url"`
-	TimeProjectID        int    `json:"time_project_id"`
+	// LinkedBy is the host-verified Kandev actor who linked the task. With
+	// per-user credentials, background work acts as this user.
+	LinkedBy      string `json:"linked_by,omitempty"`
+	ItemURL       string `json:"item_url"`
+	TimeProjectID int    `json:"time_project_id"`
 	// HostLink is the outcome of linking the task to the item in Kandev's
 	// source-issue contract; nil until it was tried.
 	HostLink *HostLink `json:"host_link,omitempty"`
