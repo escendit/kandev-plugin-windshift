@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -136,13 +137,16 @@ func (p *windshiftPlugin) meOAuthStart(ctx context.Context, actx pluginsdk.Verif
 }
 
 // updatePending edits the workspace's started sign-ins, dropping expired
-// ones and the oldest beyond maxPendingOAuth. Callers hold oauthMu.
+// ones and the oldest beyond maxPendingOAuth. Callers hold oauthMu. Nothing
+// is written when nothing changed: the public callback reaches this with any
+// workspace id, and must not create or rewrite state for it.
 func (p *windshiftPlugin) updatePending(ctx context.Context, workspaceID string, edit func(*oauthPending)) error {
 	store := p.store()
 	var list oauthPending
 	if _, err := store.get(ctx, stateScopeWorkspace, workspaceID, oauthPendingKey, &list); err != nil {
 		return err
 	}
+	before := slices.Clone(list.Entries)
 	edit(&list)
 	now := p.now()
 	kept := list.Entries[:0]
@@ -153,6 +157,9 @@ func (p *windshiftPlugin) updatePending(ctx context.Context, workspaceID string,
 	}
 	if n := len(kept) - maxPendingOAuth; n > 0 {
 		kept = kept[n:]
+	}
+	if slices.Equal(kept, before) {
+		return nil
 	}
 	list.Entries = kept
 	return store.put(ctx, stateScopeWorkspace, workspaceID, oauthPendingKey, list)

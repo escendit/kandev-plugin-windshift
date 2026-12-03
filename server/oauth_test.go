@@ -184,6 +184,16 @@ func TestOAuthCallbackIsSingleUseAndRefusesTheUnexpected(t *testing.T) {
 	assert.False(t, found)
 }
 
+func TestOAuthCallbackWritesNoStateForUnknownStates(t *testing.T) {
+	f := oauthFixture(t)
+	resp := f.callback(t, http.MethodGet, url.Values{"code": {"c"}, "state": {"ws-other.forged"}}.Encode())
+	assert.Equal(t, int32(400), resp.Status)
+	f.host.mu.Lock()
+	_, found := f.host.state[stateKey(stateScopeWorkspace, "ws-other", oauthPendingKey)]
+	f.host.mu.Unlock()
+	assert.False(t, found, "the public callback must not create state for any workspace id it is sent")
+}
+
 func TestOAuthStateExpires(t *testing.T) {
 	f := oauthFixture(t)
 	q := startOAuth(t, f, "user-1")
