@@ -1063,6 +1063,40 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
     );
   }
 
+  // MeSection lets each user choose the Windshift user "Me" stands for in
+  // this workspace. It is optional: without a choice Me is the token owner.
+  function MeSection({ workspaceId }) {
+    const facets = useFacets(host, workspaceId, "configured");
+    const choice = useMeIdentity(host, workspaceId);
+    const ownerName = facets && facets.me && facets.me.name;
+    const owner = ownerName ? `the token owner (${ownerName})` : "the token owner";
+    if (!facets || !choice.ready) return h("p", { className: "text-muted-foreground text-sm" }, `Me shows the token owner's items until you choose your Windshift user.`);
+    if (facets.users_available === false) {
+      return h(
+        "p",
+        { className: "text-muted-foreground text-sm" },
+        `Me shows the token owner's items: ${owner}. Add the users:read scope to the workspace's Windshift token to choose your own Windshift user.`,
+      );
+    }
+    const identity = normalizeMeIdentity(choice.stored, facets.base_url);
+    const users = facets.users || [];
+    const options = [{ value: "", label: ownerName ? `Token owner (${ownerName})` : "Token owner" }].concat(users.map((u) => ({ value: String(u.id), label: u.name })));
+    if (identity && !users.some((u) => u.id === identity.id)) options.push({ value: String(identity.id), label: `${identity.name || "Chosen person"} (no longer listed)` });
+
+    async function choose(value) {
+      const user = users.find((u) => String(u.id) === value);
+      const record = value && user ? { v: ME_VERSION, base_url: facets.base_url, id: user.id, name: user.name } : null;
+      const persisted = await choice.save(record);
+      if (!persisted) host.toast?.error?.("Kandev did not store your choice; it is kept for this browser session only.");
+    }
+
+    return h(
+      Field,
+      { id: "windshift-me", label: "Your Windshift user", hint: `Only for you. Me in the item browser and task panel shows this person's items; without a choice it shows ${owner}'s.` },
+      h(Select, { id: "windshift-me", label: "Your Windshift user", value: identity ? String(identity.id) : "", options, onChange: choose }),
+    );
+  }
+
   return function WindshiftSettings({ workspaceId }) {
     const base = useWorkspaceSettings(workspaceId);
     const state = { ...base, workspaceId };
@@ -1084,6 +1118,7 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
       section("Automation", "What happens when a linked Kandev task completes.", h(AutomationSection, { state })),
       section("Time booking", "How agent time is measured and rounded.", h(TimeSection, { state })),
       h(Footer, { state, token, setToken }),
+      section("Your Windshift user", "Who Me is for you in this workspace.", h(MeSection, { workspaceId })),
       section("Task presets", "Your own presets for the + Task menu, used in every workspace.", h(PresetsSection)),
     );
   };
@@ -1165,6 +1200,48 @@ function usePresets(host) {
     setState({ presets: record.presets, ready: true });
     return writeUserValue(host, ...PRESETS_SCOPE, record);
   }, []);
+  return { ...state, save };
+}
+
+// ---------- Who "Me" is (#27) ----------
+
+// Each user may choose the Windshift user "Me" stands for, per Kandev
+// workspace. Without a choice "Me" is the owner of the workspace's token.
+const ME_KEY = "me.identity";
+const ME_VERSION = 1;
+
+// normalizeMeIdentity reads a stored { v, base_url, id, name } choice. It
+// is dropped when it was made for another Windshift URL; baseUrl is
+// undefined while the URL is not known yet.
+export function normalizeMeIdentity(stored, baseUrl) {
+  if (!stored || typeof stored !== "object" || stored.v !== ME_VERSION) return null;
+  if (!Number.isInteger(stored.id) || stored.id < 1 || typeof stored.base_url !== "string") return null;
+  if (baseUrl !== undefined && stored.base_url !== baseUrl) return null;
+  return { id: stored.id, name: typeof stored.name === "string" ? stored.name : "", base_url: stored.base_url };
+}
+
+// useMeIdentity reads and saves the user's "Me" choice for a workspace.
+// save(null) goes back to the token owner.
+function useMeIdentity(host, workspaceId) {
+  const React = host.React;
+  const [state, setState] = React.useState({ stored: null, ready: false });
+  React.useEffect(() => {
+    let alive = true;
+    setState({ stored: null, ready: false });
+    readUserValue(host, "workspace", workspaceId, ME_KEY).then((stored) => {
+      if (alive) setState({ stored, ready: true });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [workspaceId]);
+  const save = React.useCallback(
+    async (record) => {
+      setState({ stored: record, ready: true });
+      return writeUserValue(host, "workspace", workspaceId, ME_KEY, record);
+    },
+    [workspaceId],
+  );
   return { ...state, save };
 }
 
@@ -1341,10 +1418,13 @@ function makeItemBrowser(host) {
     );
   }
 
-  function Toolbar({ view, change, facets, compact, defaults }) {
+  function Toolbar({ view, change, facets, compact, defaults, identity }) {
     const set = (key) => (value) => change((v) => ({ ...v, [key]: value }));
     const usersAvailable = facets ? facets.users_available !== false : false;
-    const me = facets && facets.me && facets.me.name ? `Me (${facets.me.name})` : "Me";
+    const ownerName = facets && facets.me && facets.me.name;
+    let me = ownerName ? `Me (token owner: ${ownerName})` : "Me (token owner)";
+    if (identity) me = identity.name ? `Me (${identity.name})` : "Me";
+    const meHint = identity ? "" : "Me shows the items of the Windshift token's owner. Choose your own Windshift user under Windshift settings → Your Windshift user.";
     const assigneeOptions = [
       { value: "me", label: me },
       { value: "unassigned", label: "Unassigned" },
@@ -1362,7 +1442,7 @@ function makeItemBrowser(host) {
     });
     const assignee = h(Select, {
       label: "Assignee",
-      title: usersAvailable ? "Assignee" : "Add the users:read scope to the Windshift token to pick other people.",
+      title: usersAvailable ? meHint || "Assignee" : `Add the users:read scope to the Windshift token to pick other people. ${meHint}`.trim(),
       className: TOOL_SELECT,
       value: view.assignee,
       options: assigneeOptions,
@@ -1484,6 +1564,8 @@ function makeItemBrowser(host) {
     const view = compact ? { ...stored.view, scope: "configured" } : stored.view;
     const defaults = defaultView();
     const facets = useFacets(host, workspaceId, view.scope);
+    const meChoice = useMeIdentity(host, workspaceId);
+    const identity = normalizeMeIdentity(meChoice.stored, facets && facets.base_url ? facets.base_url : undefined);
     const [page, setPage] = React.useState(1);
     const [result, setResult] = React.useState(null);
     const seq = React.useRef(0);
@@ -1495,28 +1577,31 @@ function makeItemBrowser(host) {
       [stored.setView],
     );
 
-    const requestKey = JSON.stringify({ view, page });
+    // The server ignores a choice made for another Windshift URL, so the
+    // first load need not wait for the facets.
+    const body = identity ? { view, page, me_user_id: identity.id, me_base_url: identity.base_url } : { view, page };
+    const requestKey = JSON.stringify(body);
     const load = React.useCallback(async () => {
       const n = ++seq.current;
-      const next = await action.run("items.list", { workspaceId, body: { view, page } });
+      const next = await action.run("items.list", { workspaceId, body });
       if (n === seq.current && next) setResult(next);
     }, [workspaceId, requestKey]);
 
     React.useEffect(() => {
-      if (!stored.ready) return undefined;
+      if (!stored.ready || !meChoice.ready) return undefined;
       if (!view.search) {
         load();
         return undefined;
       }
       const timer = setTimeout(load, SEARCH_DELAY_MS);
       return () => clearTimeout(timer);
-    }, [load, stored.ready]);
+    }, [load, stored.ready, meChoice.ready]);
 
     const items = (result && result.items) || [];
     return h(
       "div",
       { className: "grid w-full gap-3" },
-      h(Toolbar, { view, change, facets, compact, defaults }),
+      h(Toolbar, { view, change, facets, compact, defaults, identity }),
       action.error ? h(ErrorBox, { message: action.error, onRetry: load }) : null,
       !action.error && result && items.length === 0 ? h("p", { className: "text-muted-foreground text-sm" }, "No items found.") : null,
       h(

@@ -671,6 +671,16 @@ func TestItemsListResolvesMeToTheUsersChosenWindshiftUser(t *testing.T) {
 
 	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": -3, "view": map[string]any{"assignee": "me"}})
 	assert.Equal(t, 400, status, out)
+
+	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": 42, "me_base_url": "https://windshift.example.com", "view": map[string]any{"assignee": "me"}})
+	require.Equal(t, 200, status, out)
+	query, _ = url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
+	assert.Equal(t, `assignee = 42`, query.Get("ql"), "a choice made for this Windshift")
+
+	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": 42, "me_base_url": "https://old.example.com", "view": map[string]any{"assignee": "me"}})
+	require.Equal(t, 200, status, out)
+	query, _ = url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
+	assert.Equal(t, `assignee = currentUser()`, query.Get("ql"), "a choice made for another Windshift URL is ignored")
 }
 
 func TestItemsListWithoutAViewKeepsTheOldBehaviour(t *testing.T) {

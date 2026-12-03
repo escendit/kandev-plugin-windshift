@@ -164,6 +164,9 @@ type itemsListBody struct {
 	// "Me" (#27); zero or missing means the token's owner. It grants
 	// nothing new: any user may already filter by "user:<id>".
 	MeUserID int `json:"me_user_id"`
+	// MeBaseURL is the Windshift URL the choice was made for. A choice made
+	// for another URL names a user of another instance and is ignored.
+	MeBaseURL string `json:"me_base_url"`
 }
 
 func (p *windshiftPlugin) itemsList(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
@@ -181,10 +184,12 @@ func (p *windshiftPlugin) itemsList(ctx context.Context, actx pluginsdk.Verified
 	if in.MeUserID < 0 {
 		return nil, badRequest("unknown Windshift user")
 	}
-	view.meUserID = in.MeUserID
 	client, settings, err := p.workspaceClient(ctx, actx.WorkspaceID)
 	if err != nil {
 		return nil, err
+	}
+	if in.MeBaseURL == "" || in.MeBaseURL == settings.BaseURL {
+		view.meUserID = in.MeUserID
 	}
 	if in.Page < 1 {
 		in.Page = 1

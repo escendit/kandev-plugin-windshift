@@ -58,6 +58,11 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
     linked to a task; the others show a disabled button.
   - Filter by assignee (**Me** by default, Unassigned, Anyone, or a person),
     item type, status and priority, with several values each.
+  - **Me** is the Windshift user you chose under **Settings > Integrations >
+    Windshift > Your Windshift user**. Choosing is optional; until you do,
+    **Me** shows the items of the workspace token's owner, and the filter
+    says so ("Me (token owner: …)"). The choice is kept per user and Kandev
+    workspace, and is dropped when the Windshift URL changes.
   - Sort by updated (default, newest first), created, priority or due date.
   - Each item shows its key, type, priority, title, status, assignee, when it
     was last updated, and its labels.
@@ -153,9 +158,10 @@ session times, as the settings page says.
 
 `items:read`, `items:write`, `workspaces:read`, `time:read`, `time:write`.
 
-Optional: `users:read` lets the assignee filter pick a person and show the
-token owner's name next to **Me**. Without it, the filter offers Me, Unassigned
-and Anyone.
+Optional: `users:read` lets the assignee filter pick a person, lets each user
+choose their own Windshift user for **Me**, and shows the token owner's name.
+Without it, the filter offers Me, Unassigned and Anyone, and **Me** is always
+the token owner.
 
 ## Limitations
 
@@ -178,8 +184,9 @@ and Anyone.
   names the task's branch.
 - **+ Task** needs Kandev to have loaded the workspace's workflow; if it has
   not, open the workspace's board once and try again.
-- **"Me"** in the assignee filter is the owner of the workspace's Windshift
-  token, which every user of the Kandev workspace shares; see
+- **"Me"** is the token owner for anyone who has not chosen their Windshift
+  user, or when the token lacks `users:read`. Linking, closing and booking
+  always act as the token owner; see
   [#27](https://github.com/escendit/kandev-plugin-windshift/issues/27).
 - A key search matches every key it starts, e.g. `WEB-1` finds `WEB-1`,
   `WEB-12` and `WEB-140`; it does not search titles or text for the key.

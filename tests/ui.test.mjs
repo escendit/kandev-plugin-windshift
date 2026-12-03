@@ -697,6 +697,7 @@ const FACETS = {
   users: [{ id: 5, name: "Ada Lovelace", avatar_url: "" }],
   users_available: true,
   me: { id: 5, name: "Ada Lovelace" },
+  base_url: "https://windshift.example.com",
 };
 
 const RICH_ITEM = {
@@ -850,6 +851,92 @@ test("the assignee filter offers only Me, Unassigned and Anyone without users:re
   const options = select.findAll((n) => n.type === "option").map((n) => n.props.value);
   assert.deepEqual(options, ["me", "unassigned", "anyone"]);
   assert.match(select.props.title, /users:read/);
+});
+
+// ---------- Who "Me" is (#27) ----------
+
+function meStorage(identity, sets = []) {
+  return {
+    get: async (scope, scopeId, key) => (scope === "workspace" && key === "me.identity" && identity ? { key, value: identity, updatedAt: "x" } : undefined),
+    set: async (...args) => { sets.push(args); return { updatedAt: "y" }; },
+  };
+}
+
+const GRACE = { v: 1, base_url: "https://windshift.example.com", id: 9, name: "Grace Hopper" };
+
+test("Me is the token owner until the user chooses, and the filter says so", async () => {
+  const { host, calls } = browseHost();
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  assert.deepEqual(listCalls(calls)[0].body, { view: DEFAULT_VIEW, page: 1 }, "no Me choice is sent");
+  const select = byLabel(root, "Assignee");
+  const me = select.find((n) => n.type === "option" && n.props.value === "me");
+  assert.equal(textOf(me), "Me (token owner: Ada Lovelace)");
+  assert.match(select.props.title, /token's owner/);
+  assert.match(select.props.title, /Your Windshift user/);
+});
+
+test("a chosen Windshift user is sent with the list and named in the filter", async () => {
+  const { host, calls } = browseHost({}, { storage: meStorage(GRACE) });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const lists = listCalls(calls);
+  assert.equal(lists.length, 1, "one load, after the choice is read");
+  assert.deepEqual(lists[0].body, { view: DEFAULT_VIEW, page: 1, me_user_id: 9, me_base_url: "https://windshift.example.com" });
+  const me = byLabel(root, "Assignee").find((n) => n.type === "option" && n.props.value === "me");
+  assert.equal(textOf(me), "Me (Grace Hopper)");
+});
+
+test("a choice made for another Windshift URL is not shown as Me", async () => {
+  const { host } = browseHost({}, { storage: meStorage({ ...GRACE, base_url: "https://old.example.com" }) });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const me = byLabel(root, "Assignee").find((n) => n.type === "option" && n.props.value === "me");
+  assert.equal(textOf(me), "Me (token owner: Ada Lovelace)");
+});
+
+test("normalizeMeIdentity only accepts a well-formed choice for the current URL", () => {
+  assert.deepEqual(bundle.normalizeMeIdentity(GRACE, "https://windshift.example.com"), { id: 9, name: "Grace Hopper", base_url: "https://windshift.example.com" });
+  assert.deepEqual(bundle.normalizeMeIdentity(GRACE, undefined), { id: 9, name: "Grace Hopper", base_url: "https://windshift.example.com" }, "URL not known yet");
+  assert.equal(bundle.normalizeMeIdentity(GRACE, "https://other.example.com"), null);
+  assert.equal(bundle.normalizeMeIdentity({ ...GRACE, v: 2 }, undefined), null);
+  assert.equal(bundle.normalizeMeIdentity({ ...GRACE, id: 0 }, undefined), null);
+  assert.equal(bundle.normalizeMeIdentity({ ...GRACE, id: "9" }, undefined), null);
+  assert.equal(bundle.normalizeMeIdentity(null, undefined), null);
+});
+
+test("settings let each user choose who Me is, or go back to the token owner", async () => {
+  const sets = [];
+  const { host } = fakeHost({
+    "settings.get": savedSettings,
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+    "items.facets": { ...FACETS, users: [{ id: 5, name: "Ada Lovelace" }, { id: 9, name: "Grace Hopper" }] },
+  }, { storage: meStorage(null, sets) });
+  const root = (await render(React.createElement(bundle.makeSettingsPage(host), { workspaceId: "ws-b" }))).root;
+  const select = byLabel(root, "Your Windshift user");
+  const options = select.findAll((n) => n.type === "option").map((n) => [n.props.value, textOf(n)]);
+  assert.deepEqual(options, [["", "Token owner (Ada Lovelace)"], ["5", "Ada Lovelace"], ["9", "Grace Hopper"]]);
+  assert.equal(select.props.value, "");
+
+  await act(async () => select.props.onChange({ target: { value: "9" } }));
+  await settle();
+  assert.deepEqual(sets.at(-1), ["workspace", "ws-b", "me.identity", GRACE]);
+  assert.equal(byLabel(root, "Your Windshift user").props.value, "9");
+
+  await act(async () => byLabel(root, "Your Windshift user").props.onChange({ target: { value: "" } }));
+  await settle();
+  assert.deepEqual(sets.at(-1), ["workspace", "ws-b", "me.identity", null], "the token owner clears the choice");
+});
+
+test("without users:read the settings explain that Me is the token owner", async () => {
+  const { host } = fakeHost({
+    "settings.get": savedSettings,
+    "windshift.statuses": { statuses: [] },
+    "windshift.time_projects": { time_projects: [] },
+    "items.facets": { ...FACETS, users: [], users_available: false, me: null },
+  }, { storage: meStorage(null) });
+  const root = (await render(React.createElement(bundle.makeSettingsPage(host), { workspaceId: "ws-b" }))).root;
+  assert.throws(() => byLabel(root, "Your Windshift user"), "no picker without users:read");
+  assert.match(textOf(root), /users:read/);
+  assert.match(textOf(root), /Me shows the token owner's items/);
 });
 
 test("the view persists per user through host storage, without the search", async () => {
