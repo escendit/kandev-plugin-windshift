@@ -54,6 +54,9 @@ func (p *windshiftPlugin) actions() map[string]actionFunc {
 		"task.transitions":        p.taskTransitions,
 		"task.close":              p.taskClose,
 		"task.book":               p.taskBook,
+		"me.connection.get":       p.meConnectionGet,
+		"me.token.save":           p.meTokenSave,
+		"me.disconnect":           p.meDisconnect,
 	}
 }
 
@@ -182,7 +185,7 @@ func (p *windshiftPlugin) settingsGet(ctx context.Context, actx pluginsdk.Verifi
 		settings.TimeSource = TimeSourceTurns
 	}
 	return map[string]any{
-		"configured": found && token != "", "token_set": token != "", "enabled": enabled,
+		"configured": found && (token != "" || settings.Mode().PerUser()), "token_set": token != "", "enabled": enabled,
 		"settings": settings, "health": h, "turns": turns,
 		"source_issues": sourceIssuesAvailability(ctx, p.Host(), actx.WorkspaceID),
 	}, nil
@@ -219,6 +222,9 @@ func (p *windshiftPlugin) settingsEnable(ctx context.Context, actx pluginsdk.Ver
 type saveSettingsBody struct {
 	Settings WorkspaceSettings `json:"settings"`
 	Token    string            `json:"token"`
+	// RemoveServiceToken drops the workspace token in a per-user
+	// workspace; the connection is then checked with the caller's own.
+	RemoveServiceToken bool `json:"remove_service_token"`
 }
 
 func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
@@ -231,14 +237,21 @@ func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.Verif
 		return nil, badRequest("%s", err.Error())
 	}
 	store := p.store()
-	token, err := p.resolveToken(ctx, actx.WorkspaceID, in.Settings.BaseURL, in.Token)
+	token, probe, err := p.saveCredentials(ctx, actx, in)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := p.newClient(in.Settings.BaseURL, token).ListWorkspaces(ctx); err != nil {
+	if _, err := p.newClient(in.Settings.BaseURL, probe).ListWorkspaces(ctx); err != nil {
 		return nil, err
 	}
-	if err := store.SaveToken(ctx, actx.WorkspaceID, token); err != nil {
+	if token != "" {
+		err = store.SaveToken(ctx, actx.WorkspaceID, token)
+	} else {
+		// Per-user only: no service token was entered, or it was removed,
+		// or the stored one belongs to another URL.
+		err = store.Host.DeleteSecret(ctx, tokenSecretKey(actx.WorkspaceID))
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err := store.SaveSettings(ctx, actx.WorkspaceID, in.Settings); err != nil {
@@ -276,6 +289,37 @@ func (p *windshiftPlugin) settingsDisconnect(ctx context.Context, actx pluginsdk
 	p.facets.forget(actx.WorkspaceID)
 	_ = store.Host.DeleteState(ctx, stateScopeWorkspace, actx.WorkspaceID, healthKey)
 	return map[string]any{"configured": false}, nil
+}
+
+// saveCredentials picks the workspace token to keep (empty: none) and the
+// token to check the connection with. Shared workspaces need a token. In a
+// per-user workspace the token is an optional service token; without one
+// the caller's own credential for the new URL checks the connection.
+func (p *windshiftPlugin) saveCredentials(ctx context.Context, actx pluginsdk.VerifiedActionContext, in saveSettingsBody) (token, probe string, err error) {
+	if !in.Settings.Mode().PerUser() {
+		token, err = p.resolveToken(ctx, actx.WorkspaceID, in.Settings.BaseURL, in.Token)
+		return token, token, err
+	}
+	if in.RemoveServiceToken {
+		in.Token = ""
+	} else {
+		token, err = p.resolveToken(ctx, actx.WorkspaceID, in.Settings.BaseURL, in.Token)
+		var ae *actionError
+		if errors.As(err, &ae) {
+			token, err = "", nil
+		}
+		if err != nil {
+			return "", "", err
+		}
+	}
+	if token != "" {
+		return token, token, nil
+	}
+	probe, err = p.callerBearer(ctx, actx.WorkspaceID, actx.ActorID, in.Settings)
+	if err == nil && probe == "" {
+		err = badRequest("enter a service token, or connect your own Windshift account for this URL first, so the connection can be checked")
+	}
+	return "", probe, err
 }
 
 // resolveToken returns the entered token, or the stored one when the field
@@ -367,6 +411,16 @@ func (p *windshiftPlugin) windshiftWorkspaces(ctx context.Context, actx pluginsd
 		return nil, badRequest("%s", err.Error())
 	}
 	token, err := p.resolveToken(ctx, actx.WorkspaceID, base, in.Token)
+	var ae *actionError
+	if errors.As(err, &ae) && settings.Mode().PerUser() && base == settings.BaseURL {
+		// Per-user workspaces may have no service token: use the caller's
+		// own credential for the saved URL.
+		if mine, mineErr := p.callerBearer(ctx, actx.WorkspaceID, actx.ActorID, settings); mineErr != nil {
+			return nil, mineErr
+		} else if mine != "" {
+			token, err = mine, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
