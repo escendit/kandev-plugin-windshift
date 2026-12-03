@@ -177,6 +177,7 @@ func (p *windshiftPlugin) itemsFacets(ctx context.Context, actx pluginsdk.Verifi
 		"workspaces": nonNil(workspaces), "configured_workspace_id": settings.WindshiftWorkspaceID,
 		"types": mergeFacets(types, true), "priorities": mergeFacets(priorities, true), "statuses": mergeFacets(statuses, false),
 		"users": userViews, "users_available": usersAvailable, "me": me,
+		"base_url": settings.BaseURL,
 	}, nil
 }
 

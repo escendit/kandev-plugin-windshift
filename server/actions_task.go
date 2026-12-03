@@ -160,6 +160,10 @@ type itemsListBody struct {
 	Search string      `json:"search"`
 	Page   int         `json:"page"`
 	View   *browseView `json:"view"`
+	// MeUserID is the Windshift user the browsing Kandev user chose to be
+	// "Me" (#27); zero or missing means the token's owner. It grants
+	// nothing new: any user may already filter by "user:<id>".
+	MeUserID int `json:"me_user_id"`
 }
 
 func (p *windshiftPlugin) itemsList(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
@@ -174,6 +178,10 @@ func (p *windshiftPlugin) itemsList(ctx context.Context, actx pluginsdk.Verified
 	if err := view.normalize(); err != nil {
 		return nil, err
 	}
+	if in.MeUserID < 0 {
+		return nil, badRequest("unknown Windshift user")
+	}
+	view.meUserID = in.MeUserID
 	client, settings, err := p.workspaceClient(ctx, actx.WorkspaceID)
 	if err != nil {
 		return nil, err
