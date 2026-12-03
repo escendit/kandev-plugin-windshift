@@ -243,3 +243,12 @@ func (p *windshiftPlugin) taskOwners(ctx context.Context, taskID string, link Ta
 func (p *windshiftPlugin) freshUserCredential(ctx context.Context, workspaceID, actorID string, settings WorkspaceSettings) (credential, bool, error) {
 	return p.store().userCredential(ctx, workspaceID, actorID, settings)
 }
+
+// taskCredential resolves the credential for work on a linked task: the
+// actor's for an interactive action, the background order otherwise.
+func (p *windshiftPlugin) taskCredential(ctx context.Context, workspaceID, taskID string, link TaskLink, actorID string) (credential, error) {
+	if actorID != "" {
+		return p.actorCredential(ctx, workspaceID, actorID)
+	}
+	return p.backgroundCredential(ctx, workspaceID, taskID, link)
+}

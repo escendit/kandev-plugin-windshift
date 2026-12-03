@@ -107,11 +107,16 @@ func (p *windshiftPlugin) itemsFacets(ctx context.Context, actx pluginsdk.Verifi
 	if err := view.normalize(); err != nil {
 		return nil, err
 	}
-	client, settings, err := p.workspaceClient(ctx, actx.WorkspaceID)
+	client, cred, err := p.clientFor(ctx, actx)
 	if err != nil {
 		return nil, err
 	}
+	settings := cred.settings
 	prefix := fmt.Sprintf("%s|%s|", actx.WorkspaceID, settings.BaseURL)
+	if cred.perUser {
+		// Each user's own credential may see different workspaces and users.
+		prefix += actorKey(cred.actorID) + "|"
+	}
 
 	workspaces, err := cachedLookup(p, prefix+"workspaces", func() ([]Workspace, error) { return client.ListWorkspaces(ctx) })
 	if err != nil {
@@ -177,7 +182,7 @@ func (p *windshiftPlugin) itemsFacets(ctx context.Context, actx pluginsdk.Verifi
 		"workspaces": nonNil(workspaces), "configured_workspace_id": settings.WindshiftWorkspaceID,
 		"types": mergeFacets(types, true), "priorities": mergeFacets(priorities, true), "statuses": mergeFacets(statuses, false),
 		"users": userViews, "users_available": usersAvailable, "me": me,
-		"base_url": settings.BaseURL,
+		"base_url": settings.BaseURL, "auth_mode": settings.Mode(),
 	}, nil
 }
 

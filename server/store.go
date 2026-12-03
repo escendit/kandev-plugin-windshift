@@ -192,7 +192,14 @@ type Ledger struct {
 	TurnOutages    map[string]int `json:"turn_outages,omitempty"`
 	WorklogIDs     []int          `json:"worklog_ids"`
 	CompletedSteps []string       `json:"completed_steps"`
+	// Skipped says why automatic close and booking did nothing, for the
+	// task panel. Cleared by the next close or booking that runs.
+	Skipped string `json:"skipped,omitempty"`
 }
+
+// skippedOwnerNotConnected is the task panel note when per-user automation
+// found nobody to act as.
+const skippedOwnerNotConnected = "Automatic close and booking were skipped: the task's owner has not connected Windshift and no service token is set. Close or book it here once you are connected."
 
 // MarkStep records a finished side effect, keeping only recent steps.
 func (l *Ledger) MarkStep(key string) {
@@ -355,9 +362,13 @@ func (s Store) Enabled(ctx context.Context, workspaceID string) (bool, error) {
 	if err != nil || found {
 		return flag.Enabled, err
 	}
-	_, configured, err := s.LoadSettings(ctx, workspaceID)
+	settings, configured, err := s.LoadSettings(ctx, workspaceID)
 	if err != nil || !configured {
 		return false, err
+	}
+	if settings.Mode().PerUser() {
+		// Users bring their own credentials; no workspace token is needed.
+		return true, nil
 	}
 	token, err := s.Token(ctx, workspaceID)
 	return token != "", err

@@ -250,7 +250,7 @@ func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.Verif
 }
 
 func (p *windshiftPlugin) settingsCheck(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
-	client, _, err := p.workspaceClient(ctx, actx.WorkspaceID)
+	client, _, err := p.adminClient(ctx, actx)
 	if err != nil {
 		return nil, err
 	}
@@ -303,21 +303,42 @@ func (p *windshiftPlugin) resolveToken(ctx context.Context, workspaceID, baseURL
 	return token, nil
 }
 
-// workspaceClient builds a client from the workspace's saved connection.
-func (p *windshiftPlugin) workspaceClient(ctx context.Context, workspaceID string) (*WindshiftClient, WorkspaceSettings, error) {
+// clientFor builds a client for a user's interactive action: the shared
+// token, or in a per-user workspace the caller's own credential.
+func (p *windshiftPlugin) clientFor(ctx context.Context, actx pluginsdk.VerifiedActionContext) (*WindshiftClient, credential, error) {
+	cred, err := p.actorCredential(ctx, actx.WorkspaceID, actx.ActorID)
+	if err != nil {
+		return nil, cred, err
+	}
+	return p.newClient(cred.settings.BaseURL, cred.token), cred, nil
+}
+
+// adminClient builds a client for the settings page's checks and pickers:
+// the workspace token (shared, or the service token), else in a per-user
+// workspace the caller's own credential.
+func (p *windshiftPlugin) adminClient(ctx context.Context, actx pluginsdk.VerifiedActionContext) (*WindshiftClient, WorkspaceSettings, error) {
 	store := p.store()
-	settings, found, err := store.LoadSettings(ctx, workspaceID)
+	settings, found, err := store.LoadSettings(ctx, actx.WorkspaceID)
 	if err != nil {
 		return nil, settings, err
 	}
-	token, err := store.Token(ctx, workspaceID)
-	if err != nil {
-		return nil, settings, err
-	}
-	if !found || token == "" {
+	if !found {
 		return nil, settings, ErrNotConfigured
 	}
-	return p.newClient(settings.BaseURL, token), settings, nil
+	cred, ok, err := store.workspaceCredential(ctx, actx.WorkspaceID, settings)
+	if err == nil && !ok && settings.Mode().PerUser() {
+		cred, ok, err = p.freshUserCredential(ctx, actx.WorkspaceID, actx.ActorID, settings)
+		if err == nil && !ok {
+			err = ErrConnectRequired
+		}
+	}
+	if err == nil && !ok {
+		err = ErrNotConfigured
+	}
+	if err != nil {
+		return nil, settings, err
+	}
+	return p.newClient(settings.BaseURL, cred.token), settings, nil
 }
 
 // ---------- Windshift lookups ----------
@@ -357,7 +378,7 @@ func (p *windshiftPlugin) windshiftWorkspaces(ctx context.Context, actx pluginsd
 }
 
 func (p *windshiftPlugin) windshiftStatuses(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
-	client, settings, err := p.workspaceClient(ctx, actx.WorkspaceID)
+	client, settings, err := p.adminClient(ctx, actx)
 	if err != nil {
 		return nil, err
 	}
@@ -369,7 +390,7 @@ func (p *windshiftPlugin) windshiftStatuses(ctx context.Context, actx pluginsdk.
 }
 
 func (p *windshiftPlugin) windshiftTimeProjects(ctx context.Context, actx pluginsdk.VerifiedActionContext, _ []byte) (any, error) {
-	client, settings, err := p.workspaceClient(ctx, actx.WorkspaceID)
+	client, settings, err := p.adminClient(ctx, actx)
 	if err != nil {
 		return nil, err
 	}

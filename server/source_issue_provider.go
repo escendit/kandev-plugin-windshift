@@ -80,7 +80,7 @@ func (p *windshiftPlugin) providerTask(ctx context.Context, pctx *pluginsdk.Sour
 	}
 	tc, err := p.completion().load(ctx, workspaceID, taskID)
 	switch {
-	case errors.Is(err, ErrNotConfigured):
+	case errors.Is(err, ErrNotConfigured), errors.Is(err, ErrOwnerNotConnected):
 		return nil, status.Error(codes.PermissionDenied, err.Error())
 	case errors.Is(err, ErrNotLinked):
 		return nil, status.Error(codes.FailedPrecondition, "the task is no longer linked to this Windshift item")

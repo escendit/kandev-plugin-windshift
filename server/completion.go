@@ -30,6 +30,10 @@ type CompletionService struct {
 	Now       func() time.Time
 	// LockTask, when set, serializes work on one task; see taskLocks.
 	LockTask func(taskID string) (unlock func())
+	// Credential, when set, resolves whose Windshift token acts on a task:
+	// actorID is the user of an interactive action, empty for background
+	// work. Without it the workspace token is used.
+	Credential func(ctx context.Context, workspaceID, taskID string, link TaskLink, actorID string) (credential, error)
 }
 
 // lockTask holds the task's lock if one is configured.
@@ -56,7 +60,27 @@ var ErrNotLinked = errors.New("this task is not linked to a Windshift item")
 // ErrNotConfigured means the workspace has no Windshift connection.
 var ErrNotConfigured = errors.New("Windshift is not configured for this workspace")
 
+// load prepares background work on a task.
 func (s *CompletionService) load(ctx context.Context, workspaceID, taskID string) (*taskContext, error) {
+	return s.loadAs(ctx, workspaceID, taskID, "")
+}
+
+// token resolves the Windshift token for a task.
+func (s *CompletionService) token(ctx context.Context, workspaceID, taskID string, link TaskLink, actorID string) (string, error) {
+	if s.Credential != nil {
+		cred, err := s.Credential(ctx, workspaceID, taskID, link, actorID)
+		return cred.token, err
+	}
+	token, err := s.Store.Token(ctx, workspaceID)
+	if err == nil && token == "" {
+		err = ErrNotConfigured
+	}
+	return token, err
+}
+
+// loadAs prepares work on a task for a user's action (actorID) or, with an
+// empty actorID, for background work.
+func (s *CompletionService) loadAs(ctx context.Context, workspaceID, taskID, actorID string) (*taskContext, error) {
 	link, found, err := s.Store.Link(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -68,15 +92,15 @@ func (s *CompletionService) load(ctx context.Context, workspaceID, taskID string
 	if err != nil {
 		return nil, err
 	}
-	token, err := s.Store.Token(ctx, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	if !found || token == "" {
+	if !found {
 		return nil, ErrNotConfigured
 	}
 	if !link.MatchesSettings(workspaceID, settings) {
 		return nil, ErrNotLinked
+	}
+	token, err := s.token(ctx, workspaceID, taskID, link, actorID)
+	if err != nil {
+		return nil, err
 	}
 	ledger, err := s.Store.Ledger(ctx, taskID)
 	if err != nil {
@@ -112,6 +136,11 @@ func (s *CompletionService) HandleEvent(ctx context.Context, e *pluginsdk.Event)
 	if errors.Is(err, ErrNotLinked) || errors.Is(err, ErrNotConfigured) {
 		return nil
 	}
+	if errors.Is(err, ErrOwnerNotConnected) {
+		// Nobody to act as: record why, for the task panel, and drop the
+		// event. Someone connected can close or book from the panel.
+		return s.noteSkipped(ctx, taskID, e.EventID)
+	}
 	if err != nil {
 		return err
 	}
@@ -121,8 +150,31 @@ func (s *CompletionService) HandleEvent(ctx context.Context, e *pluginsdk.Event)
 	if err := s.completeTask(ctx, tc, e); err != nil {
 		return err
 	}
+	tc.ledger.Skipped = ""
 	tc.ledger.MarkProcessed(e.EventID)
 	return s.Store.SaveLedger(ctx, taskID, tc.ledger)
+}
+
+// noteSkipped records that automation found nobody to act as.
+func (s *CompletionService) noteSkipped(ctx context.Context, taskID, eventID string) error {
+	ledger, err := s.Store.Ledger(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if ledger.Processed(eventID) {
+		return nil
+	}
+	ledger.Skipped = skippedOwnerNotConnected
+	return s.Store.SaveLedger(ctx, taskID, ledger)
+}
+
+// clearSkipped drops the skip note once a close or booking ran.
+func (s *CompletionService) clearSkipped(ctx context.Context, tc *taskContext) error {
+	if tc.ledger.Skipped == "" {
+		return nil
+	}
+	tc.ledger.Skipped = ""
+	return s.Store.SaveLedger(ctx, tc.taskID, tc.ledger)
 }
 
 func (s *CompletionService) completeTask(ctx context.Context, tc *taskContext, e *pluginsdk.Event) error {
