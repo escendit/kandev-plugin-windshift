@@ -257,7 +257,11 @@ func (p *windshiftPlugin) finishOAuth(ctx context.Context, rawQuery string) erro
 	}
 	tokens, err := p.newClient(settings.BaseURL, "").ExchangeOAuthCode(ctx, OAuthClient{ID: settings.OAuthClientID, Secret: secret}, q.Get("code"), entry.RedirectURI, entry.Verifier)
 	var oe *OAuthError
-	if errors.As(err, &oe) {
+	if errors.As(err, &oe) && oe.InvalidClient() {
+		log.Printf("windshift: oauth code exchange: %v", err)
+		return &callbackFailure{"Windshift did not accept Kandev's OAuth client. Ask a Kandev administrator to check the client id and secret."}
+	}
+	if errors.As(err, &oe) && oe.Status < http.StatusInternalServerError {
 		log.Printf("windshift: oauth code exchange: %v", err)
 		return &callbackFailure{"Windshift refused the sign-in. Start again from Kandev."}
 	}
@@ -324,9 +328,16 @@ func (p *windshiftPlugin) refreshOAuth(ctx context.Context, workspaceID, actorID
 	}
 	tokens, err := p.newClient(settings.BaseURL, "").RefreshOAuth(ctx, OAuthClient{ID: settings.OAuthClientID, Secret: secret}, cred.RefreshToken)
 	var oe *OAuthError
-	if errors.As(err, &oe) && (oe.InvalidGrant() || oe.Status == http.StatusUnauthorized) {
+	if errors.As(err, &oe) && oe.InvalidGrant() {
 		log.Printf("windshift: oauth refresh refused; the user has to sign in again: %v", err)
 		return UserCredential{}, false, store.DeleteUserCredential(ctx, workspaceID, actorID)
+	}
+	if errors.As(err, &oe) && oe.InvalidClient() {
+		// The workspace's client id or secret is wrong (rotated in
+		// Windshift, say). The user's grant is still good: keep it so it
+		// works again once an administrator fixes the setup.
+		log.Printf("windshift: oauth refresh: %v", err)
+		return UserCredential{}, false, errOAuthClientRejected
 	}
 	if err != nil {
 		return UserCredential{}, false, err

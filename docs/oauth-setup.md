@@ -94,6 +94,7 @@ Windshift.
 | "Windshift did not grant access" | **Deny** was clicked on the consent page | Connect again and allow access |
 | "The Windshift sign-in settings changed" | The URL, mode or redirect address changed while signing in | Connect again |
 | "Windshift sign-in is not set up yet" | The client id, secret or redirect address is missing | A Kandev administrator finishes step 2 |
+| "Windshift did not accept Kandev's OAuth client" | The client id or secret in Kandev is wrong, for example after the secret was rotated in Windshift | A Kandev administrator enters the current secret; users stay connected and need not connect again |
 | Asked to connect again after a while | The refresh token expired (30 days unused) or was revoked | Connect again |
 | "Windshift rejected the API token (HTTP 403)" | The OAuth client lacks a scope | Add the scopes from step 1 to the client, then connect again |
 | Kandev is reached through a different address than the one saved | The redirect address is saved when the settings are saved | Open the settings through the address users use, save again, and update the Windshift client |

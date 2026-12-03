@@ -264,3 +264,50 @@ func TestTheOAuthCallbackIsADeclaredWebhook(t *testing.T) {
 	require.NoError(t, err)
 	assert.Regexp(t, regexp.MustCompile(`webhooks:\s+- key: "oauth-callback"`), string(raw), "Kandev only relays declared webhooks")
 }
+
+// oauthFixtureWithToken is oauthFixture with a custom token endpoint answer.
+func oauthFixtureWithToken(t *testing.T, tokenReply func(http.ResponseWriter)) *actionFixture {
+	t.Helper()
+	f := newActionFixture(t, oauthRoutes(), map[string]func(http.ResponseWriter){"POST /api/oauth/token": tokenReply})
+	status, out := f.invokeAs(t, "admin", "settings.save", "ws-a", "", oauthSettings("crw_service", nil))
+	require.Equal(t, 200, status, out)
+	return f
+}
+
+func TestOAuthRejectedClientKeepsTheUsersGrant(t *testing.T) {
+	// Windshift answers 401 invalid_client for a wrong client id or secret,
+	// and 400 invalid_grant for a revoked refresh token.
+	f := oauthFixtureWithToken(t, reply(401, `{"error":"invalid_client","error_description":"bad secret"}`))
+	connectOAuth(t, f, "user-1", f.plugin.now().Add(-time.Hour))
+
+	status, out := f.invokeAs(t, "user-1", "items.list", "ws-a", "", map[string]any{})
+	assert.Equal(t, 502, status)
+	assert.Contains(t, out["error"], "OAuth client")
+	cred, found, _ := f.plugin.store().UserCredential(context.Background(), "ws-a", "user-1")
+	require.True(t, found, "a setup problem must not sign every user out")
+	assert.Equal(t, "rt_old", cred.RefreshToken)
+}
+
+func TestOAuthRefreshOutageKeepsTheCredential(t *testing.T) {
+	f := oauthFixtureWithToken(t, reply(503, `{"error":"server_error"}`))
+	connectOAuth(t, f, "user-1", f.plugin.now().Add(-time.Hour))
+
+	status, _ := f.invokeAs(t, "user-1", "items.list", "ws-a", "", map[string]any{})
+	assert.Equal(t, 502, status, "a Windshift outage is a gateway error, not an internal one")
+	_, found, _ := f.plugin.store().UserCredential(context.Background(), "ws-a", "user-1")
+	assert.True(t, found)
+}
+
+func TestOAuthCallbackExplainsAnOutageAndARejectedClient(t *testing.T) {
+	outage := oauthFixtureWithToken(t, reply(500, `{"error":"server_error"}`))
+	q := startOAuth(t, outage, "user-1")
+	resp := outage.callback(t, http.MethodGet, url.Values{"code": {"c"}, "state": {q.Get("state")}}.Encode())
+	assert.Equal(t, int32(502), resp.Status)
+	assert.Contains(t, string(resp.Body), "could not be completed")
+
+	rejected := oauthFixtureWithToken(t, reply(401, `{"error":"invalid_client"}`))
+	q = startOAuth(t, rejected, "user-1")
+	resp = rejected.callback(t, http.MethodGet, url.Values{"code": {"c"}, "state": {q.Get("state")}}.Encode())
+	assert.Equal(t, int32(400), resp.Status)
+	assert.Contains(t, string(resp.Body), "administrator")
+}

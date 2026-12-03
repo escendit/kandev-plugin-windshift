@@ -115,6 +115,7 @@ func (p *windshiftPlugin) gate(ctx context.Context, key string, actx pluginsdk.V
 func classifyError(err error) (int, string) {
 	var ae *actionError
 	var api *APIError
+	var oauth *OAuthError
 	switch {
 	case errors.As(err, &ae):
 		return ae.status, ae.message
@@ -122,7 +123,7 @@ func classifyError(err error) (int, string) {
 		return http.StatusConflict, err.Error()
 	case errors.As(err, &api) && api.IsAuth():
 		return http.StatusBadGateway, fmt.Sprintf("Windshift rejected the API token (HTTP %d). Check the token and its scopes.", api.Status)
-	case errors.As(err, &api):
+	case errors.As(err, &api), errors.As(err, &oauth):
 		return http.StatusBadGateway, err.Error()
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout, "the request timed out"

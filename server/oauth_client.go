@@ -55,6 +55,19 @@ func (e *OAuthError) Error() string {
 // usable, so the user has to sign in again.
 func (e *OAuthError) InvalidGrant() bool { return e.Code == "invalid_grant" }
 
+// InvalidClient reports whether Windshift refused the client id or secret:
+// a setup problem, not the user's grant.
+func (e *OAuthError) InvalidClient() bool {
+	return e.Code == "invalid_client" || e.Status == http.StatusUnauthorized
+}
+
+// errOAuthClientRejected answers actions while Windshift refuses the
+// workspace's OAuth client.
+var errOAuthClientRejected error = &actionError{
+	status:  http.StatusBadGateway,
+	message: "Windshift did not accept Kandev's OAuth client. Ask a Kandev administrator to check the client id and secret.",
+}
+
 // ExchangeOAuthCode trades an authorization code and its PKCE verifier for
 // tokens.
 func (c *WindshiftClient) ExchangeOAuthCode(ctx context.Context, client OAuthClient, code, redirectURI, verifier string) (*OAuthTokens, error) {
