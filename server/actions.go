@@ -57,6 +57,7 @@ func (p *windshiftPlugin) actions() map[string]actionFunc {
 		"me.connection.get":       p.meConnectionGet,
 		"me.token.save":           p.meTokenSave,
 		"me.disconnect":           p.meDisconnect,
+		"me.oauth.start":          p.meOAuthStart,
 	}
 }
 
@@ -178,6 +179,10 @@ func (p *windshiftPlugin) settingsGet(ctx context.Context, actx pluginsdk.Verifi
 	if err != nil {
 		return nil, err
 	}
+	clientSecret, err := store.OAuthClientSecret(ctx, actx.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
 	turns := turnsAvailability(ctx, p.Host(), actx.WorkspaceID)
 	// A workspace that never saved settings starts on Agent turns once the
 	// host can serve them; a saved choice is never changed.
@@ -186,7 +191,7 @@ func (p *windshiftPlugin) settingsGet(ctx context.Context, actx pluginsdk.Verifi
 	}
 	return map[string]any{
 		"configured": found && (token != "" || settings.Mode().PerUser()), "token_set": token != "", "enabled": enabled,
-		"settings": settings, "health": h, "turns": turns,
+		"settings": settings, "health": h, "turns": turns, "oauth_secret_set": clientSecret != "",
 		"source_issues": sourceIssuesAvailability(ctx, p.Host(), actx.WorkspaceID),
 	}, nil
 }
@@ -225,6 +230,9 @@ type saveSettingsBody struct {
 	// RemoveServiceToken drops the workspace token in a per-user
 	// workspace; the connection is then checked with the caller's own.
 	RemoveServiceToken bool `json:"remove_service_token"`
+	// OAuthClientSecret is write-only; blank keeps the stored one for the
+	// same Windshift URL.
+	OAuthClientSecret string `json:"oauth_client_secret"`
 }
 
 func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.VerifiedActionContext, body []byte) (any, error) {
@@ -237,6 +245,11 @@ func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.Verif
 		return nil, badRequest("%s", err.Error())
 	}
 	store := p.store()
+	in.Settings.OAuthClientID = strings.TrimSpace(in.Settings.OAuthClientID)
+	clientSecret, err := p.resolveClientSecret(ctx, actx.WorkspaceID, in)
+	if err != nil {
+		return nil, err
+	}
 	token, probe, err := p.saveCredentials(ctx, actx, in)
 	if err != nil {
 		return nil, err
@@ -250,6 +263,14 @@ func (p *windshiftPlugin) settingsSave(ctx context.Context, actx pluginsdk.Verif
 		// Per-user only: no service token was entered, or it was removed,
 		// or the stored one belongs to another URL.
 		err = store.Host.DeleteSecret(ctx, tokenSecretKey(actx.WorkspaceID))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if clientSecret != "" {
+		err = store.Host.SetSecret(ctx, oauthClientSecretKey(actx.WorkspaceID), clientSecret)
+	} else {
+		err = store.Host.DeleteSecret(ctx, oauthClientSecretKey(actx.WorkspaceID))
 	}
 	if err != nil {
 		return nil, err
@@ -289,6 +310,31 @@ func (p *windshiftPlugin) settingsDisconnect(ctx context.Context, actx pluginsdk
 	p.facets.forget(actx.WorkspaceID)
 	_ = store.Host.DeleteState(ctx, stateScopeWorkspace, actx.WorkspaceID, healthKey)
 	return map[string]any{"configured": false}, nil
+}
+
+// resolveClientSecret returns the OAuth client secret to keep: the entered
+// one, or the stored one for the same Windshift URL. Only OAuth mode keeps
+// one.
+func (p *windshiftPlugin) resolveClientSecret(ctx context.Context, workspaceID string, in saveSettingsBody) (string, error) {
+	if in.Settings.Mode() != AuthUserOAuth {
+		return "", nil
+	}
+	if secret := strings.TrimSpace(in.OAuthClientSecret); secret != "" {
+		return secret, nil
+	}
+	store := p.store()
+	saved, found, err := store.LoadSettings(ctx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	secret, err := store.OAuthClientSecret(ctx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	if secret == "" || !found || saved.BaseURL != in.Settings.BaseURL {
+		return "", badRequest("enter the OAuth client secret from Windshift")
+	}
+	return secret, nil
 }
 
 // saveCredentials picks the workspace token to keep (empty: none) and the

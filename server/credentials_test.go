@@ -15,11 +15,16 @@ func TestAuthModeDefaultsToSharedAndRejectsUnknownModes(t *testing.T) {
 	s.BaseURL, s.WindshiftWorkspaceID = "https://windshift.example.com", 7
 	assert.Equal(t, AuthShared, s.Mode(), "settings saved before modes existed are shared")
 	require.NoError(t, s.Validate())
-	for _, mode := range []AuthMode{AuthShared, AuthUserToken, AuthUserOAuth} {
+	for _, mode := range []AuthMode{AuthShared, AuthUserToken} {
 		s.AuthMode = mode
 		require.NoError(t, s.Validate(), mode)
 		assert.Equal(t, mode, s.Mode())
 	}
+	s.AuthMode = AuthUserOAuth
+	require.Error(t, s.Validate(), "OAuth needs a client")
+	s.OAuthClientID, s.OAuthRedirectURI = "kandev", "https://kandev.example.com/api/plugins/kandev-plugin-windshift/webhooks/oauth-callback"
+	require.NoError(t, s.Validate())
+	assert.Equal(t, AuthUserOAuth, s.Mode())
 	s.AuthMode = "everyone"
 	require.Error(t, s.Validate())
 	assert.False(t, AuthShared.PerUser())

@@ -26,6 +26,13 @@ func (p *windshiftPlugin) myConnection(ctx context.Context, actx pluginsdk.Verif
 	if !found || !settings.Mode().PerUser() {
 		return out, nil
 	}
+	if settings.Mode() == AuthUserOAuth {
+		ready, err := p.oauthReady(ctx, actx.WorkspaceID, settings)
+		if err != nil {
+			return nil, err
+		}
+		out["oauth_ready"] = ready
+	}
 	cred, ok, err := store.UserCredential(ctx, actx.WorkspaceID, actx.ActorID)
 	if err != nil {
 		return nil, err

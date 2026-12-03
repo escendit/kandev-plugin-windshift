@@ -17,6 +17,10 @@ type windshiftPlugin struct {
 	now       func() time.Time
 	taskLocks taskLocks
 	facets    facetCache
+	// oauthMu guards each workspace's list of started sign-ins.
+	oauthMu sync.Mutex
+	// oauthLocks serializes OAuth refreshes per user and workspace.
+	oauthLocks taskLocks
 }
 
 // taskLocks serializes work on one task. Closing and booking read the task

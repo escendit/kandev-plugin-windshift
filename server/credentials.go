@@ -133,10 +133,6 @@ type credential struct {
 	perUser bool
 	// actorID is the Kandev user whose credential it is, when perUser.
 	actorID string
-	// meUserID is the Windshift user "Me" stands for when currentUser()
-	// would not name the human (OAuth tokens belong to an agent); zero
-	// otherwise.
-	meUserID int
 }
 
 // workspaceCredential is the workspace token: the shared token, or the
@@ -147,19 +143,6 @@ func (s Store) workspaceCredential(ctx context.Context, workspaceID string, sett
 		return credential{}, false, err
 	}
 	return credential{settings: settings, token: token}, true, nil
-}
-
-// userCredential is an actor's own credential when it fits the settings.
-func (s Store) userCredential(ctx context.Context, workspaceID, actorID string, settings WorkspaceSettings) (credential, bool, error) {
-	cred, found, err := s.UserCredential(ctx, workspaceID, actorID)
-	if err != nil || !found || !cred.usableWith(settings) {
-		return credential{}, false, err
-	}
-	c := credential{settings: settings, token: cred.bearer(), perUser: true, actorID: actorID}
-	if cred.Kind == credentialOAuth {
-		c.meUserID = cred.WindshiftUserID
-	}
-	return c, true, nil
 }
 
 // actorCredential resolves the credential for a user's interactive action:
@@ -239,9 +222,20 @@ func (p *windshiftPlugin) taskOwners(ctx context.Context, taskID string, link Ta
 	return owners
 }
 
-// freshUserCredential returns an actor's usable credential.
+// freshUserCredential returns an actor's usable credential, refreshing an
+// OAuth access token that is about to expire.
 func (p *windshiftPlugin) freshUserCredential(ctx context.Context, workspaceID, actorID string, settings WorkspaceSettings) (credential, bool, error) {
-	return p.store().userCredential(ctx, workspaceID, actorID, settings)
+	cred, found, err := p.store().UserCredential(ctx, workspaceID, actorID)
+	if err != nil || !found || !cred.usableWith(settings) {
+		return credential{}, false, err
+	}
+	if p.expiresSoon(cred) {
+		var ok bool
+		if cred, ok, err = p.refreshOAuth(ctx, workspaceID, actorID, settings); err != nil || !ok {
+			return credential{}, false, err
+		}
+	}
+	return credential{settings: settings, token: cred.bearer(), perUser: true, actorID: actorID}, true, nil
 }
 
 // taskCredential resolves the credential for work on a linked task: the

@@ -190,11 +190,12 @@ func (p *windshiftPlugin) itemsList(ctx context.Context, actx pluginsdk.Verified
 	}
 	settings := cred.settings
 	switch {
-	case cred.perUser:
-		// The user's own credential decides who Me is; a choice made for
-		// the shared token does not apply.
-		view.meUserID = cred.meUserID
+	case cred.perUser && settings.Mode() == AuthUserToken:
+		// The user's own token: currentUser() is the user, so a choice
+		// made for a shared token does not apply.
 	case in.MeBaseURL == "" || in.MeBaseURL == settings.BaseURL:
+		// Shared token, or OAuth, whose currentUser() is the agent
+		// Windshift issued the token to: the user's choice applies.
 		view.meUserID = in.MeUserID
 	}
 	if in.Page < 1 {

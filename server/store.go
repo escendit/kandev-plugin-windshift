@@ -75,6 +75,11 @@ type WorkspaceSettings struct {
 	// AuthMode is empty in settings saved before modes existed; Mode()
 	// reads it as shared.
 	AuthMode AuthMode `json:"auth_mode,omitempty"`
+	// OAuthClientID and OAuthRedirectURI describe the OAuth client a
+	// Windshift administrator registered for Kandev (user_oauth mode). The
+	// client secret is a plugin secret.
+	OAuthClientID    string `json:"oauth_client_id,omitempty"`
+	OAuthRedirectURI string `json:"oauth_redirect_uri,omitempty"`
 }
 
 // Mode returns the workspace's auth mode.
@@ -106,7 +111,14 @@ func (s WorkspaceSettings) Validate() error {
 		return errors.New("choose a Windshift workspace")
 	}
 	switch s.Mode() {
-	case AuthShared, AuthUserToken, AuthUserOAuth:
+	case AuthShared, AuthUserToken:
+	case AuthUserOAuth:
+		if strings.TrimSpace(s.OAuthClientID) == "" {
+			return errors.New("enter the OAuth client id from Windshift")
+		}
+		if err := validateRedirectURI(s.OAuthRedirectURI); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unknown connection mode %q", s.AuthMode)
 	}
@@ -124,6 +136,21 @@ func (s WorkspaceSettings) Validate() error {
 	// "Local" would mean the plugin server's zone, not the user's.
 	if _, err := time.LoadLocation(s.Timezone); err != nil || s.Timezone == "" || s.Timezone == "Local" {
 		return fmt.Errorf("unknown timezone %q", s.Timezone)
+	}
+	return nil
+}
+
+// validateRedirectURI checks the OAuth callback address Kandev showed the
+// administrator: an absolute https URL (http only on localhost).
+func validateRedirectURI(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return errors.New("the OAuth redirect URI must be the absolute address shown in the settings")
+	}
+	host := u.Hostname()
+	local := host == "localhost" || net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback()
+	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
+		return errors.New("the OAuth redirect URI must use https")
 	}
 	return nil
 }
@@ -395,6 +422,9 @@ func (s Store) Disconnect(ctx context.Context, workspaceID string) error {
 		return err
 	}
 	if err := s.Host.DeleteSecret(ctx, tokenSecretKey(workspaceID)); err != nil {
+		return err
+	}
+	if err := s.Host.DeleteSecret(ctx, oauthClientSecretKey(workspaceID)); err != nil {
 		return err
 	}
 	return s.Host.DeleteState(ctx, stateScopeWorkspace, workspaceID, settingsKey)

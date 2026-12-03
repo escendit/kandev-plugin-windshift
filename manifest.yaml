@@ -32,7 +32,8 @@ runtime:
 #     last-used repositories and the Windshift user "Me" stands for.
 #   secrets: the workspace's Windshift API token (shared, or the optional
 #     service token in per-user modes) and, in per-user modes, each user's
-#     own Windshift credential, keyed by a hash of their Kandev actor id.
+#     own Windshift credential, keyed by a hash of their Kandev actor id;
+#     in OAuth mode also the OAuth client secret.
 #   api_read tasks/sessions: task titles and session times for booking.
 #   api_read session_turns: agent turn times for the "Agent turns" time
 #     source. Reads also need the workspace grant host.v2.read:session_turns;
@@ -128,6 +129,19 @@ actions:
   - key: "me.disconnect"
     scope: "workspace"
     max_body_bytes: 16384
+  - key: "me.oauth.start"
+    scope: "workspace"
+    max_body_bytes: 16384
+
+# Windshift redirects the browser here after a user signs in (per-user OAuth
+# mode). It is public by necessity: the redirect carries no Kandev session.
+# HandleWebhook accepts only GET with a known, unexpired, single-use state
+# that a signed-in user started through me.oauth.start, and answers with a
+# fixed page that echoes nothing.
+webhooks:
+  - key: "oauth-callback"
+    description: "Windshift OAuth sign-in redirect"
+    method: "GET" # informational; enforced in HandleWebhook
 
 ui:
   bundle: "/ui/bundle.js"
