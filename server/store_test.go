@@ -249,3 +249,35 @@ func TestDisconnectKeepsTheEnabledFlag(t *testing.T) {
 	enabled, _ = store.Enabled(ctx, "ws-b")
 	assert.True(t, enabled)
 }
+
+// racingHost turns Windshift off for a workspace right after the first read
+// of its flag, the way another admin's toggle would land between Disconnect's
+// read and write.
+type racingHost struct {
+	*fakeHost
+	raced bool
+}
+
+func (h *racingHost) GetState(ctx context.Context, scope, scopeID, key string) (map[string]any, bool, error) {
+	value, found, err := h.fakeHost.GetState(ctx, scope, scopeID, key)
+	if key == enabledKey && !h.raced {
+		h.raced = true
+		require.NoError(h.t, h.fakeHost.SetState(ctx, scope, scopeID, key, map[string]any{"enabled": false}))
+	}
+	return value, found, err
+}
+
+func TestDisconnectDoesNotUndoAConcurrentTurnOff(t *testing.T) {
+	ctx := context.Background()
+	host := &racingHost{fakeHost: newFakeHost(t)}
+	store := Store{Host: host}
+	require.NoError(t, store.SetEnabled(ctx, "ws-a", true))
+	require.NoError(t, store.SaveSettings(ctx, "ws-a", validSettings()))
+	require.NoError(t, store.SaveToken(ctx, "ws-a", "crw_a"))
+
+	require.NoError(t, store.Disconnect(ctx, "ws-a"))
+	require.True(t, host.raced)
+	enabled, err := store.Enabled(ctx, "ws-a")
+	require.NoError(t, err)
+	assert.False(t, enabled, "a stored flag is left alone, so another admin's turn-off stands")
+}

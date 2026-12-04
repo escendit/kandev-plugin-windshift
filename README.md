@@ -5,9 +5,11 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
 
 ## Features
 
-- **Per-workspace enable toggle**: **Enable Windshift for this workspace** under
-  **Settings > Integrations > Windshift**, off by default and saved with the
-  settings page's **Save**. While it is off:
+- **Per-workspace enable toggle**: an on/off switch on the Windshift card under
+  **Settings > Integrations**, in the header of the Windshift settings page and
+  in its **Enable Windshift for this workspace** card. All three show the same
+  choice. It is off by default and saved with Kandev's **Save**. While it is
+  off:
   - the settings page shows only the toggle, with no connection messages;
   - the Windshift task panel is not offered and the **Windshift** page shows a
     single "not enabled" line;
@@ -241,14 +243,19 @@ the token owner.
   `WEB-12` and `WEB-140`; it does not search titles or text for the key.
 - With **All workspaces**, filter choices come from the first 25 Windshift
   workspaces; the item list itself covers all of them.
-- **Disabled workspaces** still list the Windshift card under Integrations
-  (Kandev draws that grid itself) and the **Windshift** navigation item; the card
-  only shows an **Enabled** badge where it is on. Turn on Kandev's **Hide disabled
-  integrations from left panel navigation** to drop Windshift from the sidebar in
-  disabled workspaces.
-- The task panel is offered based on the **active** workspace, because Kandev
-  does not tell plugins a panel's workspace before it opens.
-- Turning Windshift on or off requires a Kandev administrator.
+- **Disabled workspaces** still list the Windshift card under Integrations,
+  like every integration. The **Windshift** navigation item depends on the
+  Kandev version:
+  - Kandev 0.106 always shows it. **Hide disabled integrations from left panel
+    navigation** does not apply to plugin entries there.
+  - Kandev versions with plugin integration navigation (plugin SDK 0.7.0) hide
+    it where Windshift is off when that option is on, like GitHub, Jira and
+    Linear.
+- The task panel follows the task's own workspace on Kandev versions that pass
+  it to plugins, and the **active** workspace on Kandev 0.106.
+- Turning Windshift on or off requires a Kandev administrator. Kandev's Save
+  bar reports the error to anyone else.
+- Why it works this way: [decision 0002](docs/decisions/0002-workspace-toggle-host-surfaces.md).
 - **Kandev source issues**: Kandev keeps a task's first source-issue link for
   good.
   - After **Unlink**, Kandev can no longer use the old item; Kandev features

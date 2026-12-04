@@ -43,9 +43,9 @@ function fakeUI() {
     TaskCreateDialog() {
       return React.createElement("div", { "data-dialog": "create" });
     },
-    Switch({ checked, onCheckedChange, id, disabled }) {
+    Switch({ checked, onCheckedChange, id, disabled, ...rest }) {
       return React.createElement("input", {
-        type: "checkbox", role: "switch", id, disabled, checked: !!checked,
+        ...rest, type: "checkbox", role: "switch", id, disabled, checked: !!checked,
         onChange: (e) => onCheckedChange(e.target.checked),
       });
     },
@@ -63,19 +63,20 @@ const TASK_CONTEXT = {
   repositories: [{ id: "repo-1", name: "web" }, { id: "repo-2", name: "api" }],
 };
 
-function fakeHost(routes, { workspaceIds = ["ws-a"], enabledControl = false, storage = null, taskContext = TASK_CONTEXT } = {}) {
+function fakeHost(routes, { workspaceIds = ["ws-a"], saveBar = false, storage = null, taskContext = TASK_CONTEXT } = {}) {
   const calls = [];
   const navigations = [];
   const toasts = [];
   const published = [];
   const workspaceListeners = [];
   const ui = fakeUI();
-  if (enabledControl) {
-    // Stands in for the host's drafted switch: the real one only calls
-    // persist when the user clicks the native Save.
-    ui.IntegrationEnabledControl = function FakeEnabledControl(props) {
-      return React.createElement("input", { type: "checkbox", "data-enabled-control": props.id, checked: !!props.enabled, readOnly: true, "aria-label": `Enable ${props.name}` });
-    };
+  // Stands in for the host's native Save bar: it keeps the latest
+  // contributor of every mounted component that registered one.
+  const contributors = new Map();
+  function useSettingsSaveContributor(contributor) {
+    const key = React.useRef(Symbol("contributor")).current;
+    contributors.set(key, contributor);
+    React.useEffect(() => () => void contributors.delete(key), [key]);
   }
   const host = {
     pluginId: "kandev-plugin-windshift",
@@ -97,6 +98,7 @@ function fakeHost(routes, { workspaceIds = ["ws-a"], enabledControl = false, sto
     },
     navigate: (href) => navigations.push(href),
     ...(storage ? { storage } : {}),
+    ...(saveBar ? { useSettingsSaveContributor } : {}),
     api: {
       async invokeAction(key, input = {}) {
         calls.push({ key, ...input });
@@ -107,7 +109,7 @@ function fakeHost(routes, { workspaceIds = ["ws-a"], enabledControl = false, sto
     },
   };
   const announceWorkspaces = (ids) => workspaceListeners.forEach((fn) => fn(ids));
-  return { host, calls, toasts, published, announceWorkspaces, navigations };
+  return { host, calls, toasts, published, announceWorkspaces, navigations, contributors };
 }
 
 function textOf(node) {
@@ -147,6 +149,7 @@ test("registers settings, task panel, and the browse page", async () => {
   assert.equal(registrations.panel.id, "windshift");
   assert.equal(registrations.route, "/windshift");
   assert.equal(registrations.nav.section, "integrations");
+  assert.equal(registrations.nav.integrationId, "windshift", "newer hosts hide the entry where Windshift is off");
 
   const topbar = registrations.routeOptions.topbar;
   assert.equal(topbar.title, "Windshift");
@@ -511,72 +514,117 @@ test("a failing enabled read counts as disabled", async () => {
 
 const disabledSettings = { ...savedSettings, enabled: false, health: { ok: false, message: "Windshift rejected the API token", checked_at: "" } };
 
+function onlyContributor(contributors) {
+  assert.equal(contributors.size, 1, "exactly one save-bar contributor");
+  return [...contributors.values()][0];
+}
+
+function switchById(root, id) {
+  return root.find((n) => n.type === "input" && n.props.role === "switch" && n.props.id === id);
+}
+
+async function flip(sw, checked) {
+  await act(async () => sw.props.onChange({ target: { checked } }));
+  await settle();
+}
+
 test("a disabled workspace's settings page shows only the toggle", async () => {
-  const { host, calls } = fakeHost({ "settings.get": disabledSettings }, { enabledControl: true });
+  const { host, calls } = fakeHost({ "settings.get": disabledSettings }, { saveBar: true });
   const Settings = bundle.makeSettingsPage(host);
   const root = (await render(React.createElement(Settings, { workspaceId: "ws-a" }))).root;
 
   assert.ok(textOf(root).includes("Enable Windshift for this workspace"));
-  const control = root.find((n) => n.props["data-enabled-control"]);
-  assert.equal(control.props.checked, false);
+  assert.equal(switchById(root, "windshift-enabled").props.checked, false);
   assert.equal(root.findAll((n) => n.props.role === "alert").length, 0, "no health or error messages");
   assert.ok(!textOf(root).includes("Connection"), "no connection section");
   assert.equal(root.findAll((n) => n.props.id === "windshift-url").length, 0);
   assert.ok(!calls.some((c) => c.key === "windshift.statuses" || c.key === "windshift.time_projects"), "no lookups");
 });
 
-test("saving the host toggle turns Windshift on and shows the settings", async () => {
-  const { host, calls, published } = fakeHost(
-    {
-      "settings.get": disabledSettings,
-      "settings.enable": (input) => ({ ...savedSettings, enabled: input.body.enabled }),
-      "windshift.statuses": { statuses: [] },
-      "windshift.time_projects": { time_projects: [] },
-    },
-    { enabledControl: true },
+// The settings page with its header action, as the host's detail route
+// renders it: both share the plugin's store.
+async function renderDetailPage(host, workspaceId) {
+  const { settings, panel } = initialize(host);
+  const page = React.createElement(
+    "div",
+    null,
+    React.createElement(settings.action, { workspaceId, surface: "detail" }),
+    React.createElement(settings.Component, { workspaceId }),
   );
-  const Settings = bundle.makeSettingsPage(host);
-  const root = (await render(React.createElement(Settings, { workspaceId: "ws-b" }))).root;
-
-  const control = root.find((n) => n.type === FakeControlType(host));
-  assert.equal(control.props.id, "windshift-ws-b");
-  assert.equal(control.props.name, "Windshift");
-  await act(async () => control.props.persist(true));
-  await settle();
-
-  const enable = calls.find((c) => c.key === "settings.enable");
-  assert.deepEqual(enable, { key: "settings.enable", workspaceId: "ws-b", body: { enabled: true } });
-  assert.deepEqual(published.at(-1), ["windshift", "ws-b", true]);
-  assert.ok(root.find((n) => n.type === "input" && n.props.id === "windshift-url"), "connection fields appear without a reload");
-  assert.ok(calls.some((c) => c.key === "windshift.statuses"), "lookups load once enabled");
-});
-
-function FakeControlType(host) {
-  return host.ui.IntegrationEnabledControl;
+  return { root: (await render(page)).root, panel };
 }
 
-test("a rejected host-toggle save leaves the page and state unchanged", async () => {
-  const { host, published } = fakeHost(
-    {
-      "settings.get": disabledSettings,
+const enableRoutes = (overrides = {}) => ({
+  "settings.enabled": { enabled: false },
+  "settings.get": disabledSettings,
+  "settings.enable": (input) => ({ ...savedSettings, enabled: input.body.enabled }),
+  "windshift.statuses": { statuses: [] },
+  "windshift.time_projects": { time_projects: [] },
+  ...overrides,
+});
+
+test("the header switch and the card switch share one draft, saved once by the host save bar", async () => {
+  const { host, calls, published, contributors } = fakeHost(enableRoutes(), { workspaceIds: ["ws-b"], saveBar: true });
+  const { root } = await renderDetailPage(host, "ws-b");
+  const header = () => switchById(root, "windshift-enabled-detail");
+  const card = () => switchById(root, "windshift-enabled");
+  assert.equal(header().props["aria-label"], "Enable Windshift for this workspace");
+  assert.equal(onlyContributor(contributors).isDirty, false);
+
+  await flip(header(), true);
+  assert.equal(card().props.checked, true, "the card follows the header");
+  assert.equal(header().props["data-settings-dirty"], true);
+  const contributor = onlyContributor(contributors);
+  assert.equal(contributor.id, "windshift-enabled-ws-b");
+  assert.equal(contributor.isDirty, true);
+  assert.ok(!calls.some((c) => c.key === "settings.enable"), "nothing is saved before the native Save");
+
+  await act(async () => contributor.save(contributor.revision));
+  await settle();
+  assert.deepEqual(calls.filter((c) => c.key === "settings.enable"), [{ key: "settings.enable", workspaceId: "ws-b", body: { enabled: true } }]);
+  assert.deepEqual(published.at(-1), ["windshift", "ws-b", true]);
+  assert.equal(onlyContributor(contributors).isDirty, false);
+  assert.ok(root.find((n) => n.type === "input" && n.props.id === "windshift-url"), "connection fields appear without a reload");
+  assert.ok(calls.some((c) => c.key === "windshift.statuses"), "lookups load once enabled");
+  assert.equal(header().props.checked, true);
+});
+
+test("discarding the draft restores both switches", async () => {
+  const { host, calls, contributors } = fakeHost(enableRoutes(), { workspaceIds: ["ws-b"], saveBar: true });
+  const { root } = await renderDetailPage(host, "ws-b");
+  await flip(switchById(root, "windshift-enabled"), true);
+  assert.equal(switchById(root, "windshift-enabled-detail").props.checked, true, "the header follows the card");
+
+  await act(async () => onlyContributor(contributors).discard());
+  await settle();
+  assert.equal(switchById(root, "windshift-enabled").props.checked, false);
+  assert.equal(switchById(root, "windshift-enabled-detail").props.checked, false);
+  assert.equal(onlyContributor(contributors).isDirty, false);
+  assert.ok(!calls.some((c) => c.key === "settings.enable"));
+});
+
+test("a rejected save is reported to the save bar and changes nothing", async () => {
+  const { host, published, contributors } = fakeHost(
+    enableRoutes({
       "settings.enable": () => {
         throw Object.assign(new Error("forbidden"), { status: 403 });
       },
-    },
-    { enabledControl: true },
+    }),
+    { workspaceIds: ["ws-a"], saveBar: true },
   );
-  const Settings = bundle.makeSettingsPage(host);
-  const root = (await render(React.createElement(Settings, { workspaceId: "ws-a" }))).root;
-  const control = root.find((n) => n.type === FakeControlType(host));
+  const { root } = await renderDetailPage(host, "ws-a");
+  await flip(switchById(root, "windshift-enabled-detail"), true);
+  const contributor = onlyContributor(contributors);
   await act(async () => {
-    await assert.rejects(control.props.persist(true), /forbidden/, "the host save bar reports the failure");
+    await assert.rejects(contributor.save(contributor.revision), /forbidden/, "the host save bar reports the failure");
   });
   await settle();
   assert.equal(root.findAll((n) => n.props.id === "windshift-url").length, 0);
   assert.ok(!published.some(([, , enabled]) => enabled === true));
+  assert.equal(onlyContributor(contributors).isDirty, true, "the draft is kept to retry or discard");
 });
 
-test("without the host control the toggle saves at once and reverts on failure", async () => {
+test("without the host save bar the toggle saves at once and reverts on failure", async () => {
   let allow = false;
   const { host, calls, toasts } = fakeHost({
     "settings.get": disabledSettings,
@@ -589,32 +637,52 @@ test("without the host control the toggle saves at once and reverts on failure",
   });
   const Settings = bundle.makeSettingsPage(host);
   const root = (await render(React.createElement(Settings, { workspaceId: "ws-a" }))).root;
-  const toggle = () => root.find((n) => n.props.role === "switch" && n.props.id === "windshift-enabled");
+  const toggle = () => switchById(root, "windshift-enabled");
 
-  await act(async () => toggle().props.onChange({ target: { checked: true } }));
-  await settle();
+  await flip(toggle(), true);
   assert.equal(toggle().props.checked, false, "reverted");
   assert.deepEqual(toasts.at(-1), ["error", "Only administrators can change this"]);
 
   allow = true;
-  await act(async () => toggle().props.onChange({ target: { checked: true } }));
-  await settle();
+  await flip(toggle(), true);
   assert.equal(toggle().props.checked, true);
   assert.equal(calls.filter((c) => c.key === "settings.enable").length, 2);
   assert.ok(root.find((n) => n.type === "input" && n.props.id === "windshift-url"));
 });
 
-test("the integration card shows an Enabled badge only, never a switch", async () => {
-  const { host } = fakeHost({ "settings.enabled": (input) => ({ enabled: input.workspaceId === "ws-a" }) }, { workspaceIds: [] });
+test("without the host save bar the header switch saves at once and the page follows", async () => {
+  const { host, calls } = fakeHost(enableRoutes(), { workspaceIds: ["ws-a"] });
+  const { root } = await renderDetailPage(host, "ws-a");
+  await flip(switchById(root, "windshift-enabled-detail"), true);
+  assert.equal(calls.filter((c) => c.key === "settings.enable").length, 1);
+  assert.equal(switchById(root, "windshift-enabled").props.checked, true);
+  assert.ok(root.find((n) => n.type === "input" && n.props.id === "windshift-url"));
+});
+
+test("the integration card has an on/off switch saved by the host save bar", async () => {
+  const { host, calls, published, contributors } = fakeHost(
+    {
+      "settings.enabled": (input) => (input.workspaceId === "ws-c" ? new Promise(() => {}) : { enabled: input.workspaceId === "ws-a" }),
+      "settings.enable": (input) => ({ ...savedSettings, enabled: input.body.enabled }),
+    },
+    { workspaceIds: [], saveBar: true },
+  );
   const { settings } = initialize(host);
   assert.ok(settings.action, "an action is registered for the card and header");
 
-  const on = (await render(React.createElement(settings.action, { workspaceId: "ws-a", surface: "index" }))).root;
-  assert.equal(textOf(on), "Enabled");
-  assert.equal(on.findAll((n) => n.props.role === "switch").length, 0);
+  const card = (await render(React.createElement(settings.action, { workspaceId: "ws-a", surface: "index" }))).root;
+  assert.equal(switchById(card, "windshift-enabled-index").props.checked, true);
+  await flip(switchById(card, "windshift-enabled-index"), false);
+  const contributor = onlyContributor(contributors);
+  assert.equal(contributor.isDirty, true, "the card registers its own contributor");
+  await act(async () => contributor.save(contributor.revision));
+  await settle();
+  assert.deepEqual(calls.filter((c) => c.key === "settings.enable"), [{ key: "settings.enable", workspaceId: "ws-a", body: { enabled: false } }]);
+  assert.deepEqual(published.at(-1), ["windshift", "ws-a", false]);
+  assert.equal(switchById(card, "windshift-enabled-index").props.checked, false);
 
-  const off = await render(React.createElement(settings.action, { workspaceId: "ws-b", surface: "detail" }));
-  assert.equal(off.toJSON(), null);
+  const loading = (await render(React.createElement(settings.action, { workspaceId: "ws-c", surface: "index" }))).root;
+  assert.equal(switchById(loading, "windshift-enabled-index").props.disabled, true, "disabled until the flag is read");
   const none = await render(React.createElement(settings.action, { surface: "index" }));
   assert.equal(none.toJSON(), null, "nothing outside a workspace");
 });
@@ -630,6 +698,15 @@ test("the task panel is only offered where Windshift is enabled", async () => {
   const fresh = initialize(host); // e.g. after a plugin reload
   await settle();
   assert.equal(fresh.panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), true);
+});
+
+test("the task panel follows the task's workspace when the host provides it", async () => {
+  const state = { "ws-a": false, "ws-b": true };
+  const { host } = fakeHost({ "settings.enabled": (input) => ({ enabled: state[input.workspaceId] }) }, { workspaceIds: ["ws-a", "ws-b"] });
+  const { panel } = initialize(host);
+  await settle();
+  assert.equal(panel.visible({ taskId: "t", workspaceId: "ws-b", sessionId: null, presentation: "desktop" }), true, "the task's workspace, not the active one");
+  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), false, "older hosts: the active workspace");
 });
 
 test("an open task panel renders nothing once Windshift is disabled", async () => {
@@ -675,21 +752,14 @@ test("a failed enabled read is retried, so a backend that was still starting rec
 
 test("a slow enabled read does not overwrite a toggle saved after it started", async () => {
   let resolveRead;
-  const { host, published } = fakeHost(
-    {
-      "settings.enabled": () => new Promise((resolve) => (resolveRead = resolve)),
-      "settings.get": disabledSettings,
-      "settings.enable": (input) => ({ ...savedSettings, enabled: input.body.enabled }),
-      "windshift.statuses": { statuses: [] },
-      "windshift.time_projects": { time_projects: [] },
-    },
-    { enabledControl: true },
+  const { host, published, contributors } = fakeHost(
+    enableRoutes({ "settings.enabled": () => new Promise((resolve) => (resolveRead = resolve)) }),
+    { saveBar: true },
   );
-  const { settings, panel } = initialize(host);
-  await settle();
-  const root = (await render(React.createElement(settings.Component, { workspaceId: "ws-a" }))).root;
-  const control = root.find((n) => n.type === FakeControlType(host));
-  await act(async () => control.props.persist(true));
+  const { root, panel } = await renderDetailPage(host, "ws-a");
+  await flip(switchById(root, "windshift-enabled"), true);
+  const contributor = onlyContributor(contributors);
+  await act(async () => contributor.save(contributor.revision));
   await settle();
 
   resolveRead({ enabled: false }); // answered before the toggle was saved
@@ -1742,4 +1812,52 @@ test("settings explain which grants Kandev source issues still need", async () =
     const root = (await render(React.createElement(Settings, { workspaceId: "ws-a" }))).root;
     assert.equal(textOf(root).includes("host.v2.write:source_issues"), shown, JSON.stringify(sourceIssues));
   }
+});
+
+test("an unsaved card draft is dropped when the card unmounts", async () => {
+  const { host, contributors } = fakeHost(enableRoutes(), { workspaceIds: ["ws-a"], saveBar: true });
+  const { settings } = initialize(host);
+  const r = await render(React.createElement(settings.action, { workspaceId: "ws-a", surface: "index" }));
+  await flip(switchById(r.root, "windshift-enabled-index"), true);
+  await act(async () => r.unmount());
+  assert.equal(contributors.size, 0);
+  const page = await render(React.createElement(settings.Component, { workspaceId: "ws-a" }));
+  assert.equal(switchById(page.root, "windshift-enabled").props.checked, false, "page shows the saved value");
+  assert.equal(onlyContributor(contributors).isDirty, false, "nothing to save");
+});
+
+test("a flip made while a save runs is kept as the next draft", async () => {
+  let release;
+  const { host, contributors } = fakeHost(
+    enableRoutes({ "settings.enable": (input) => new Promise((res) => { release = () => res({ ...savedSettings, enabled: input.body.enabled }); }) }),
+    { workspaceIds: ["ws-a"], saveBar: true },
+  );
+  const { root } = await renderDetailPage(host, "ws-a");
+  await flip(switchById(root, "windshift-enabled-detail"), true);
+  const c = onlyContributor(contributors);
+  let p;
+  await act(async () => { p = c.save(c.revision); });
+  await flip(switchById(root, "windshift-enabled-detail"), false);
+  await act(async () => { release(); await p; });
+  await settle();
+  assert.equal(switchById(root, "windshift-enabled-detail").props.checked, false, "the newer choice stays");
+  assert.equal(onlyContributor(contributors).isDirty, true, "and is still unsaved");
+});
+
+test("a failed save after flipping back leaves nothing to save", async () => {
+  let reject;
+  const { host, contributors } = fakeHost(
+    enableRoutes({ "settings.enable": () => new Promise((_, rej) => { reject = () => rej(new Error("forbidden")); }) }),
+    { workspaceIds: ["ws-a"], saveBar: true },
+  );
+  const { root } = await renderDetailPage(host, "ws-a");
+  await flip(switchById(root, "windshift-enabled-detail"), true);
+  const c = onlyContributor(contributors);
+  let p;
+  await act(async () => { p = c.save(c.revision); });
+  await flip(switchById(root, "windshift-enabled-detail"), false);
+  await act(async () => { reject(); await assert.rejects(p, /forbidden/); });
+  await settle();
+  assert.equal(switchById(root, "windshift-enabled-detail").props.checked, false);
+  assert.equal(onlyContributor(contributors).isDirty, false);
 });

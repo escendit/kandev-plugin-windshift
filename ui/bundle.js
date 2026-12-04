@@ -594,8 +594,15 @@ function errorMessage(err) {
 // also published to the host (sidebar "Enabled" badge and "hide disabled
 // integrations"), which keeps it in memory only. A failed read counts as off
 // until the next ensure retries it (e.g. the backend was still starting).
+//
+// It also holds the unsaved on/off choice (the draft) per workspace. Every
+// switch for a workspace shows the same draft, so the settings page's card
+// and header switches move together and one Save writes the flag once.
 export function makeEnabledStore(host) {
   const values = new Map();
+  const drafts = new Map();
+  const saving = new Map();
+  const savedListeners = new Set();
   const pending = new Map();
   const failed = new Set();
   // versions counts authoritative writes (set) per workspace, so a read that
@@ -610,6 +617,8 @@ export function makeEnabledStore(host) {
   function publish(workspaceId, value) {
     if (values.get(workspaceId) === value) return;
     values.set(workspaceId, value);
+    // A draft the saved value has caught up with is no longer a change.
+    if (drafts.get(workspaceId) === value) drafts.delete(workspaceId);
     host.setIntegrationEnabled?.(INTEGRATION_ID, workspaceId, value);
     listeners.forEach((fn) => fn());
   }
@@ -654,6 +663,75 @@ export function makeEnabledStore(host) {
     return () => listeners.delete(fn);
   }
 
+  function notify() {
+    listeners.forEach((fn) => fn());
+  }
+
+  // getDraft is the unsaved choice, else the saved value.
+  function getDraft(workspaceId) {
+    return drafts.has(workspaceId) ? drafts.get(workspaceId) : values.get(workspaceId) === true;
+  }
+
+  function setDraft(workspaceId, enabled) {
+    if (!workspaceId) return;
+    // While a save runs the saved value is about to change, so any flip is
+    // kept as a draft and compared once the save lands.
+    if (!saving.has(workspaceId) && enabled === (values.get(workspaceId) === true)) drafts.delete(workspaceId);
+    else drafts.set(workspaceId, enabled === true);
+    notify();
+  }
+
+  function clearDraft(workspaceId) {
+    if (drafts.delete(workspaceId)) notify();
+  }
+
+  function endSave(workspaceId) {
+    if (saving.get(workspaceId) > 1) saving.set(workspaceId, saving.get(workspaceId) - 1);
+    else saving.delete(workspaceId);
+  }
+
+  // save writes the flag through settings.enable, which only administrators
+  // may call; a rejection propagates to the caller (the host Save bar or
+  // the immediate switch) and leaves the saved value as is.
+  async function save(workspaceId, enabled) {
+    saving.set(workspaceId, (saving.get(workspaceId) || 0) + 1);
+    let result;
+    try {
+      result = await host.api.invokeAction("settings.enable", { workspaceId, body: { enabled } });
+    } catch (err) {
+      endSave(workspaceId);
+      // Nothing changed, so a flip back to the saved value is no draft.
+      if (!saving.has(workspaceId) && drafts.get(workspaceId) === (values.get(workspaceId) === true)) {
+        drafts.delete(workspaceId);
+        notify();
+      }
+      throw err;
+    }
+    endSave(workspaceId);
+    const saved = !!result && result.enabled === true;
+    set(workspaceId, saved);
+    // A flip made while the save ran is a newer choice: keep it as the draft.
+    if (drafts.get(workspaceId) === saved) drafts.delete(workspaceId);
+    notify();
+    savedListeners.forEach((fn) => fn(workspaceId, result));
+    return result;
+  }
+
+  // onSaved lets the settings page apply what settings.enable returned,
+  // whichever switch saved it.
+  function onSaved(fn) {
+    savedListeners.add(fn);
+    return () => savedListeners.delete(fn);
+  }
+
+  // useDraft returns { enabled, dirty, known } for a workspace's switches.
+  function useDraft(workspaceId) {
+    const enabled = host.React.useSyncExternalStore(subscribe, () => getDraft(workspaceId));
+    const dirty = host.React.useSyncExternalStore(subscribe, () => drafts.has(workspaceId));
+    const known = useEnabled(workspaceId) !== undefined;
+    return { enabled, dirty, known };
+  }
+
   // useEnabled returns true/false, or undefined while the first read runs.
   function useEnabled(workspaceId) {
     const value = host.React.useSyncExternalStore(subscribe, () => values.get(workspaceId));
@@ -661,7 +739,79 @@ export function makeEnabledStore(host) {
     return value;
   }
 
-  return { get, set, refresh, ensure, subscribe, useEnabled };
+  return { get, set, refresh, ensure, subscribe, useEnabled, getDraft, setDraft, clearDraft, save, onSaved, useDraft };
+}
+
+// ---------- Enable switches ----------
+
+// makeEnableSwitchKit builds the per-workspace on/off switch used on the
+// Integrations card, in the settings page header and in its Windshift card.
+// With the host's Save bar (useSettingsSaveContributor) a switch only edits
+// the store's shared draft; one contributor per page saves it on the
+// native Save, like the built-in integrations. Older hosts save at once.
+// The UI cannot tell administrators apart: settings.enable is admin-only
+// and the Save bar (or a toast) reports a rejection.
+function makeEnableSwitchKit(host, store) {
+  const h = host.jsx;
+  const ui = host.ui;
+  const hasSaveBar = typeof host.useSettingsSaveContributor === "function";
+
+  // ImmediateSwitch saves on change and reverts on failure.
+  function ImmediateSwitch({ id, enabled, disabled, persist }) {
+    const [value, setValue] = host.React.useState(enabled);
+    const [busy, setBusy] = host.React.useState(false);
+    host.React.useEffect(() => setValue(enabled), [enabled]);
+    async function change(next) {
+      setValue(next);
+      setBusy(true);
+      try {
+        await persist(next);
+      } catch (err) {
+        setValue(!next);
+        host.toast?.error?.(errorMessage(err));
+      } finally {
+        setBusy(false);
+      }
+    }
+    return h(ui.Switch, { id, "aria-label": ENABLE_LABEL, checked: value, disabled: disabled || busy, onCheckedChange: change });
+  }
+
+  function EnabledSwitch({ workspaceId, id }) {
+    const draft = store.useDraft(workspaceId);
+    if (!hasSaveBar) {
+      return h(ImmediateSwitch, { id, enabled: draft.enabled, disabled: !draft.known, persist: (next) => store.save(workspaceId, next) });
+    }
+    return h(ui.Switch, {
+      id,
+      "aria-label": ENABLE_LABEL,
+      checked: draft.enabled,
+      disabled: !draft.known,
+      "data-settings-dirty": draft.dirty,
+      "data-settings-dirty-level": "container",
+      onCheckedChange: (next) => store.setDraft(workspaceId, next),
+    });
+  }
+
+  // useEnabledSaveContributor registers a workspace's draft with the host
+  // Save bar. Call it once per page, from one component only. Nothing can
+  // save the draft once that component unmounts or changes workspace, so
+  // it is dropped then, as the host's own drafted switches lose theirs.
+  function useEnabledSaveContributor(workspaceId) {
+    const draft = store.useDraft(workspaceId);
+    host.React.useEffect(() => () => store.clearDraft(workspaceId), [workspaceId]);
+    if (!hasSaveBar) return;
+    host.useSettingsSaveContributor({
+      id: `windshift-enabled-${workspaceId || "none"}`,
+      revision: Number(draft.enabled),
+      isDirty: !!workspaceId && draft.dirty,
+      save: async () => {
+        if (workspaceId) await store.save(workspaceId, store.getDraft(workspaceId));
+      },
+      discard: () => store.clearDraft(workspaceId),
+    });
+  }
+
+  return { EnabledSwitch, useEnabledSaveContributor };
 }
 
 // ---------- Small UI building blocks ----------
@@ -781,6 +931,7 @@ function useAction(host) {
 export function makeSettingsPage(host, store = makeEnabledStore(host)) {
   const kit = makeKit(host);
   const { h, ui, Field, Select, Toggle, ErrorBox } = kit;
+  const switches = makeEnableSwitchKit(host, store);
 
   function useWorkspaceSettings(workspaceId) {
     const action = useAction(host);
@@ -823,47 +974,20 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
       reload();
     }, [reload]);
 
+    // A switch (card or header) saved the flag: apply the returned settings.
+    host.React.useEffect(
+      () => store.onSaved((savedWorkspaceId, result) => {
+        if (savedWorkspaceId === workspaceId && result) apply(result);
+      }),
+      [workspaceId, apply],
+    );
+
     return { action, loaded, draft, setDraft, lookups, setLookups, apply, reload };
   }
 
-  // ImmediateSwitch is the fallback for hosts without the drafted
-  // IntegrationEnabledControl: it saves on change and reverts on failure.
-  function ImmediateSwitch({ enabled, persist }) {
-    const [value, setValue] = host.React.useState(enabled);
-    const [busy, setBusy] = host.React.useState(false);
-    host.React.useEffect(() => setValue(enabled), [enabled]);
-    async function change(next) {
-      setValue(next);
-      setBusy(true);
-      try {
-        await persist(next);
-      } catch (err) {
-        setValue(!next);
-        host.toast?.error?.(errorMessage(err));
-      } finally {
-        setBusy(false);
-      }
-    }
-    return h(ui.Switch, { id: "windshift-enabled", "aria-label": ENABLE_LABEL, checked: value, disabled: busy, onCheckedChange: change });
-  }
-
-  // EnableCard holds the per-workspace on/off toggle. With the host's
-  // drafted control, flipping it only marks the page dirty; persist runs on
-  // the native Save, and a rejection (e.g. a non-admin) is reported there.
-  function EnableCard({ state }) {
-    const { workspaceId, loaded, apply } = state;
-    const persist = host.React.useCallback(
-      async (enabled) => {
-        const result = await host.api.invokeAction("settings.enable", { workspaceId, body: { enabled } });
-        apply(result);
-      },
-      [workspaceId, apply],
-    );
-    const enabled = loaded.enabled === true;
-    const Control = ui.IntegrationEnabledControl;
-    const control = Control
-      ? h(Control, { id: `windshift-${workspaceId}`, name: "Windshift", enabled, persist })
-      : h(ImmediateSwitch, { enabled, persist });
+  // EnableCard holds the per-workspace on/off toggle. Its switch shares the
+  // header switch's draft; the page registers the one Save-bar contributor.
+  function EnableCard({ workspaceId }) {
     return h(
       ui.Card,
       null,
@@ -877,10 +1001,10 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
           h(
             "div",
             { className: "grid gap-0.5" },
-            h(ui.Label, null, ENABLE_LABEL),
+            h(ui.Label, { htmlFor: "windshift-enabled" }, ENABLE_LABEL),
             h("p", { className: "text-muted-foreground text-xs" }, "Off hides Windshift in this workspace. Saved settings are kept."),
           ),
-          control,
+          h(switches.EnabledSwitch, { workspaceId, id: "windshift-enabled" }),
         ),
       ),
     );
@@ -1268,6 +1392,7 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
 
   return function WindshiftSettings({ workspaceId }) {
     const base = useWorkspaceSettings(workspaceId);
+    switches.useEnabledSaveContributor(workspaceId);
     const state = { ...base, workspaceId };
     const [token, setToken] = host.React.useState("");
     const [removeServiceToken, setRemoveServiceToken] = host.React.useState(false);
@@ -1279,11 +1404,11 @@ export function makeSettingsPage(host, store = makeEnabledStore(host)) {
     const section = (title, description, body) =>
       h(ui.Card, null, h(ui.CardHeader, null, h(ui.CardTitle, null, title), h(ui.CardDescription, null, description)), h(ui.CardContent, null, body));
     // Disabled: only the toggle, with no health or error messages.
-    if (!base.loaded.enabled) return h("div", { className: "grid gap-4" }, h(EnableCard, { state }));
+    if (!base.loaded.enabled) return h("div", { className: "grid gap-4" }, h(EnableCard, { workspaceId }));
     return h(
       "div",
       { className: "grid gap-4" },
-      h(EnableCard, { state }),
+      h(EnableCard, { workspaceId }),
       h(HealthBanner, { loaded: base.loaded }),
       base.action.error ? h(ErrorBox, { message: base.action.error }) : null,
       section("Connection", "These settings apply to this Kandev workspace only.", h(ConnectionSection, { state, ...tokenState })),
@@ -2107,15 +2232,21 @@ export function makeBrowsePage(host, store = makeEnabledStore(host)) {
 
 // ---------- Integration card / header status ----------
 
-// makeEnabledBadge is the integration's card and header action: a read-only
-// "Enabled" badge. The UI cannot tell administrators apart, so the switch
-// only lives on the settings page, where the backend enforces admin access.
-export function makeEnabledBadge(host, store) {
+// makeEnabledSwitch is the integration's card and header action: the
+// workspace's on/off switch. On the Integrations card it is the page's only
+// Windshift switch and registers the Save-bar contributor itself; on the
+// settings page the page registers it, shared with the page's own switch.
+export function makeEnabledSwitch(host, store) {
   const h = host.jsx;
-  return function WindshiftEnabledBadge({ workspaceId }) {
-    const enabled = store.useEnabled(workspaceId);
-    if (!workspaceId || enabled !== true) return null;
-    return h(host.ui.Badge, { variant: "secondary" }, "Enabled");
+  const switches = makeEnableSwitchKit(host, store);
+  function IndexSwitch({ workspaceId }) {
+    switches.useEnabledSaveContributor(workspaceId);
+    return h(switches.EnabledSwitch, { workspaceId, id: "windshift-enabled-index" });
+  }
+  return function WindshiftEnabledSwitch({ workspaceId, surface }) {
+    if (!workspaceId) return null;
+    if (surface === "index") return h(IndexSwitch, { workspaceId });
+    return h(switches.EnabledSwitch, { workspaceId, id: "windshift-enabled-detail" });
   };
 }
 
@@ -2137,7 +2268,7 @@ window.registerKandevPlugin(PLUGIN_ID, {
       description: "Browse, start tasks from, link, close and book time on Windshift items.",
       icon,
       Component: makeSettingsPage(host, store),
-      action: makeEnabledBadge(host, store),
+      action: makeEnabledSwitch(host, store),
     });
     registry.registerTaskPanel({
       id: "windshift",
@@ -2145,14 +2276,18 @@ window.registerKandevPlugin(PLUGIN_ID, {
       icon,
       mobileEnabled: true,
       Component: makeTaskPanel(host),
-      // The panel context has no workspace, so the active one stands in.
-      visible: () => {
-        const workspaceId = host.context.getActiveWorkspaceId();
+      // Newer hosts pass the task's workspace; on older ones the active
+      // workspace stands in.
+      visible: (context) => {
+        const workspaceId = (context && context.workspaceId) || host.context.getActiveWorkspaceId();
         store.ensure(workspaceId);
         return store.get(workspaceId) === true;
       },
     });
-    registry.registerNavItem({ id: "windshift", label: "Windshift", path: "/windshift", icon, section: "integrations" });
+    // integrationId lets hosts with plugin integration navigation hide the
+    // entry where Windshift is off (with "Hide disabled integrations" on);
+    // older hosts ignore it and always show the entry.
+    registry.registerNavItem({ id: "windshift", label: "Windshift", path: "/windshift", icon, section: "integrations", integrationId: INTEGRATION_ID });
     registry.registerRoute("/windshift", makeBrowsePage(host, store), { topbar: { title: "Windshift", subtitle: WINDSHIFT_SUBTITLE, icon } });
   },
 });
