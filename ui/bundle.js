@@ -601,6 +601,7 @@ function errorMessage(err) {
 export function makeEnabledStore(host) {
   const values = new Map();
   const drafts = new Map();
+  const saving = new Map();
   const savedListeners = new Set();
   const pending = new Map();
   const failed = new Set();
@@ -673,7 +674,9 @@ export function makeEnabledStore(host) {
 
   function setDraft(workspaceId, enabled) {
     if (!workspaceId) return;
-    if (enabled === (values.get(workspaceId) === true)) drafts.delete(workspaceId);
+    // While a save runs the saved value is about to change, so any flip is
+    // kept as a draft and compared once the save lands.
+    if (!saving.has(workspaceId) && enabled === (values.get(workspaceId) === true)) drafts.delete(workspaceId);
     else drafts.set(workspaceId, enabled === true);
     notify();
   }
@@ -682,13 +685,33 @@ export function makeEnabledStore(host) {
     if (drafts.delete(workspaceId)) notify();
   }
 
+  function endSave(workspaceId) {
+    if (saving.get(workspaceId) > 1) saving.set(workspaceId, saving.get(workspaceId) - 1);
+    else saving.delete(workspaceId);
+  }
+
   // save writes the flag through settings.enable, which only administrators
   // may call; a rejection propagates to the caller (the host Save bar or
-  // the immediate switch) and leaves the saved value and the draft as is.
+  // the immediate switch) and leaves the saved value as is.
   async function save(workspaceId, enabled) {
-    const result = await host.api.invokeAction("settings.enable", { workspaceId, body: { enabled } });
-    set(workspaceId, !!result && result.enabled === true);
-    drafts.delete(workspaceId);
+    saving.set(workspaceId, (saving.get(workspaceId) || 0) + 1);
+    let result;
+    try {
+      result = await host.api.invokeAction("settings.enable", { workspaceId, body: { enabled } });
+    } catch (err) {
+      endSave(workspaceId);
+      // Nothing changed, so a flip back to the saved value is no draft.
+      if (!saving.has(workspaceId) && drafts.get(workspaceId) === (values.get(workspaceId) === true)) {
+        drafts.delete(workspaceId);
+        notify();
+      }
+      throw err;
+    }
+    endSave(workspaceId);
+    const saved = !!result && result.enabled === true;
+    set(workspaceId, saved);
+    // A flip made while the save ran is a newer choice: keep it as the draft.
+    if (drafts.get(workspaceId) === saved) drafts.delete(workspaceId);
     notify();
     savedListeners.forEach((fn) => fn(workspaceId, result));
     return result;
@@ -770,9 +793,12 @@ function makeEnableSwitchKit(host, store) {
   }
 
   // useEnabledSaveContributor registers a workspace's draft with the host
-  // Save bar. Call it once per page, from one component only.
+  // Save bar. Call it once per page, from one component only. Nothing can
+  // save the draft once that component unmounts or changes workspace, so
+  // it is dropped then, as the host's own drafted switches lose theirs.
   function useEnabledSaveContributor(workspaceId) {
     const draft = store.useDraft(workspaceId);
+    host.React.useEffect(() => () => store.clearDraft(workspaceId), [workspaceId]);
     if (!hasSaveBar) return;
     host.useSettingsSaveContributor({
       id: `windshift-enabled-${workspaceId || "none"}`,

@@ -1813,3 +1813,51 @@ test("settings explain which grants Kandev source issues still need", async () =
     assert.equal(textOf(root).includes("host.v2.write:source_issues"), shown, JSON.stringify(sourceIssues));
   }
 });
+
+test("an unsaved card draft is dropped when the card unmounts", async () => {
+  const { host, contributors } = fakeHost(enableRoutes(), { workspaceIds: ["ws-a"], saveBar: true });
+  const { settings } = initialize(host);
+  const r = await render(React.createElement(settings.action, { workspaceId: "ws-a", surface: "index" }));
+  await flip(switchById(r.root, "windshift-enabled-index"), true);
+  await act(async () => r.unmount());
+  assert.equal(contributors.size, 0);
+  const page = await render(React.createElement(settings.Component, { workspaceId: "ws-a" }));
+  assert.equal(switchById(page.root, "windshift-enabled").props.checked, false, "page shows the saved value");
+  assert.equal(onlyContributor(contributors).isDirty, false, "nothing to save");
+});
+
+test("a flip made while a save runs is kept as the next draft", async () => {
+  let release;
+  const { host, contributors } = fakeHost(
+    enableRoutes({ "settings.enable": (input) => new Promise((res) => { release = () => res({ ...savedSettings, enabled: input.body.enabled }); }) }),
+    { workspaceIds: ["ws-a"], saveBar: true },
+  );
+  const { root } = await renderDetailPage(host, "ws-a");
+  await flip(switchById(root, "windshift-enabled-detail"), true);
+  const c = onlyContributor(contributors);
+  let p;
+  await act(async () => { p = c.save(c.revision); });
+  await flip(switchById(root, "windshift-enabled-detail"), false);
+  await act(async () => { release(); await p; });
+  await settle();
+  assert.equal(switchById(root, "windshift-enabled-detail").props.checked, false, "the newer choice stays");
+  assert.equal(onlyContributor(contributors).isDirty, true, "and is still unsaved");
+});
+
+test("a failed save after flipping back leaves nothing to save", async () => {
+  let reject;
+  const { host, contributors } = fakeHost(
+    enableRoutes({ "settings.enable": () => new Promise((_, rej) => { reject = () => rej(new Error("forbidden")); }) }),
+    { workspaceIds: ["ws-a"], saveBar: true },
+  );
+  const { root } = await renderDetailPage(host, "ws-a");
+  await flip(switchById(root, "windshift-enabled-detail"), true);
+  const c = onlyContributor(contributors);
+  let p;
+  await act(async () => { p = c.save(c.revision); });
+  await flip(switchById(root, "windshift-enabled-detail"), false);
+  await act(async () => { reject(); await assert.rejects(p, /forbidden/); });
+  await settle();
+  assert.equal(switchById(root, "windshift-enabled-detail").props.checked, false);
+  assert.equal(onlyContributor(contributors).isDirty, false);
+});
