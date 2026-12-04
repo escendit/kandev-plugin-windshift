@@ -410,15 +410,32 @@ func (s Store) SetEnabled(ctx context.Context, workspaceID string, enabled bool)
 	return s.put(ctx, stateScopeWorkspace, workspaceID, enabledKey, enabledFlag{Enabled: enabled})
 }
 
-// Disconnect removes a workspace's settings and token. The on/off flag is
-// kept: it is first stored explicitly, so a workspace that was on only by
-// the configured default stays on while it is reconnected.
-func (s Store) Disconnect(ctx context.Context, workspaceID string) error {
+// storeDefaultEnabled stores the workspace's derived on/off value when no
+// flag is stored yet, and leaves a stored flag alone.
+func (s Store) storeDefaultEnabled(ctx context.Context, workspaceID string) error {
+	if err := requireID("workspace", workspaceID); err != nil {
+		return err
+	}
+	var flag enabledFlag
+	found, err := s.get(ctx, stateScopeWorkspace, workspaceID, enabledKey, &flag)
+	if err != nil || found {
+		return err
+	}
 	enabled, err := s.Enabled(ctx, workspaceID)
 	if err != nil {
 		return err
 	}
-	if err := s.SetEnabled(ctx, workspaceID, enabled); err != nil {
+	return s.SetEnabled(ctx, workspaceID, enabled)
+}
+
+// Disconnect removes a workspace's settings and token. The on/off flag is
+// kept. Only a workspace without a stored flag (on by the configured
+// default) gets one first, so it stays on while it is reconnected. A stored
+// flag is never rewritten: an admin turning Windshift off at the same time
+// must not be undone. The host has no compare-and-set, so a workspace that
+// has no flag yet can still race; any toggle stores a flag, which closes it.
+func (s Store) Disconnect(ctx context.Context, workspaceID string) error {
+	if err := s.storeDefaultEnabled(ctx, workspaceID); err != nil {
 		return err
 	}
 	if err := s.Host.DeleteSecret(ctx, tokenSecretKey(workspaceID)); err != nil {
