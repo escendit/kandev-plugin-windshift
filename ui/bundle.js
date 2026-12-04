@@ -616,6 +616,8 @@ export function makeEnabledStore(host) {
   function publish(workspaceId, value) {
     if (values.get(workspaceId) === value) return;
     values.set(workspaceId, value);
+    // A draft the saved value has caught up with is no longer a change.
+    if (drafts.get(workspaceId) === value) drafts.delete(workspaceId);
     host.setIntegrationEnabled?.(INTEGRATION_ID, workspaceId, value);
     listeners.forEach((fn) => fn());
   }
