@@ -62,17 +62,20 @@ Kandev `main` (SDK 0.7.0, not released when this was written) adds
 
 ## Consequences
 
-| | Kandev 0.106 | Kandev with plugin integration navigation (SDK 0.7.0) |
-|---|---|---|
-| Card / header switch | yes | yes |
-| Nav entry in a disabled workspace | always shown | hidden when **Hide disabled integrations** is on, like GitHub, Jira and Linear |
-| Task panel | follows the active workspace | follows the task's workspace |
+Since [#37](https://github.com/escendit/kandev-plugin-windshift/issues/37) the
+plugin uses SDK 0.7.0 and requires Kandev 0.107.0, so the fallbacks for 0.106
+are gone:
+
+| Surface | Behaviour |
+|---|---|
+| Card / header switch | turns Windshift on or off for the workspace |
+| Nav entry in a disabled workspace | hidden when **Hide disabled integrations** is on, like GitHub, Jira and Linear |
+| Task panel | follows the task's workspace, not the active one |
 
 - As with the built-in integrations, the nav entry is hidden only when the
   user turns on **Hide disabled integrations**, not always.
-- Follow-up once SDK 0.7.0 and a matching Kandev release ship: bump the SDK
-  and `min_kandev_version`, drop the active-workspace fallback, and remove the
-  0.106 column from the README.
+- On Kandev 0.106 (before #37) the nav entry was always shown and the task
+  panel followed the active workspace.
 
 ## Retrospective
 

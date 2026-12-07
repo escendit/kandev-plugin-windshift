@@ -214,7 +214,7 @@ the token owner.
 - **Time source**: *Agent turns* counts waits for approval or clarification
   inside a turn; only the gaps between turns are left out. *Sessions* include
   all idle time.
-- Requires Kandev 0.106.0 or later.
+- Requires Kandev 0.107.0 or later.
 - **Health**: the connection is checked when settings are saved and on
   **Test connection**; there is no background poller.
 - **Statuses with required fields** cannot be set from Kandev; use Windshift.
@@ -244,15 +244,9 @@ the token owner.
 - With **All workspaces**, filter choices come from the first 25 Windshift
   workspaces; the item list itself covers all of them.
 - **Disabled workspaces** still list the Windshift card under Integrations,
-  like every integration. The **Windshift** navigation item depends on the
-  Kandev version:
-  - Kandev 0.106 always shows it. **Hide disabled integrations from left panel
-    navigation** does not apply to plugin entries there.
-  - Kandev versions with plugin integration navigation (plugin SDK 0.7.0) hide
-    it where Windshift is off when that option is on, like GitHub, Jira and
-    Linear.
-- The task panel follows the task's own workspace on Kandev versions that pass
-  it to plugins, and the **active** workspace on Kandev 0.106.
+  like every integration. The **Windshift** navigation item is hidden where
+  Windshift is off only when **Hide disabled integrations from left panel
+  navigation** is on, like GitHub, Jira and Linear.
 - Turning Windshift on or off requires a Kandev administrator. Kandev's Save
   bar reports the error to anyone else.
 - Why it works this way: [decision 0002](docs/decisions/0002-workspace-toggle-host-surfaces.md).
