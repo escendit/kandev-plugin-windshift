@@ -32,8 +32,11 @@ on:
         type: boolean
         default: false
 
+# One group per event. A group keeps only one pending run, and a newly queued
+# run cancels it. With a shared group, a second dispatch could cancel the
+# pending tag run of the release before it, so that release never published.
 concurrency:
-  group: plugin-release
+  group: plugin-release-${{ github.event_name }}
   cancel-in-progress: false
 
 permissions:

@@ -65,8 +65,10 @@ added to a ruleset bypass list.
 - Everyone else, including PR merges, still needs both required checks. Only
   the app and organization admins bypass them.
 - A release shows up as two runs: the dispatch run (commit and tag), then
-  the tag run (verify and publish), queued behind it by the `plugin-release`
-  concurrency group. If the tag run does not start, re-run it from the tag or
+  the tag run (verify and publish). The concurrency group is per event
+  (`plugin-release-<event>`). A group keeps only one pending run, and a new
+  one cancels it, so with a shared group a second dispatch could cancel a
+  pending publish. If the tag run does not start, re-run it from the tag or
   push the tag again.
 - If the push is still rejected with the app on the bypass list (for
   example, an organization ruleset also targets `main`), add the app to that

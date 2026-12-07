@@ -81,4 +81,9 @@ require "$publish" "^    if: \\\$\\{\\{ github\\.event_name == 'push' \\}\\}$" \
 reject "$publish" '^    needs:' 'publish must not depend on the dispatch-only prepare job'
 reject "$publish" 'needs\.prepare' 'publish must not read prepare outputs'
 
+# A pending tag run must not share a concurrency group with dispatch runs: a
+# newly queued run cancels the pending one, which would drop the publish.
+require "$workflow" '^  group: plugin-release-\$\{\{ github\.event_name \}\}$' \
+	'the concurrency group must be per event, so a dispatch cannot cancel a pending publish'
+
 printf 'release workflow tests passed\n'
