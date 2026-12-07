@@ -781,13 +781,13 @@ test("a slow enabled read does not overwrite a toggle saved after it started", a
 
 // ---------- Browsing: layout, rows, filters, sort, persistence ----------
 
-const DEFAULT_VIEW = { scope: "configured", assignee: "me", types: [], statuses: [], priorities: [], sort: "updated", order: "desc", search: "" };
+const DEFAULT_VIEW = { scope: "configured", assignee: "me", types: [], statuses: [], priorities: [], include_completed: false, sort: "updated", order: "desc", search: "" };
 
 const FACETS = {
   workspaces: [{ id: 7, key: "WEB", name: "Web" }, { id: 8, key: "OPS", name: "Ops" }],
   configured_workspace_id: 7,
   types: [{ name: "Bug", icon: "Bug", color: "#ef4444" }, { name: "Story", icon: "BookOpen", color: "" }],
-  statuses: [{ name: "Open", color: "#3b82f6" }, { name: "Done", color: "#22c55e" }],
+  statuses: [{ name: "Open", color: "#3b82f6" }, { name: "Done", color: "#22c55e", done: true }],
   priorities: [{ name: "High", icon: "ChevronUp", color: "#f97316" }],
   users: [{ id: 5, name: "Ada Lovelace", avatar_url: "" }],
   users_available: true,
@@ -898,7 +898,7 @@ test("workspace, assignee, type, status, priority and sort filters combine", asy
   await settle();
 
   assert.deepEqual(listCalls(calls).at(-1).body, {
-    view: { scope: "all", assignee: "user:5", types: ["Bug"], statuses: ["Open", "Done"], priorities: ["High"], sort: "due", order: "asc", search: "" },
+    view: { scope: "all", assignee: "user:5", types: ["Bug"], statuses: ["Open", "Done"], priorities: ["High"], include_completed: false, sort: "due", order: "asc", search: "" },
     page: 1,
   });
   assert.ok(textOf(root).includes("Status: 2"), "the trigger counts the selection");
@@ -910,6 +910,52 @@ test("workspace, assignee, type, status, priority and sort filters combine", asy
   await act(async () => button(root, "Reset").props.onClick());
   await settle();
   assert.deepEqual(listCalls(calls).at(-1).body.view, DEFAULT_VIEW);
+});
+
+test("completed items are hidden until Show completed is on", async () => {
+  const { host, calls } = browseHost();
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  assert.equal(listCalls(calls)[0].body.view.include_completed, false, "hidden by default");
+  const toggle = byLabel(root, "Show completed");
+  assert.equal(toggle.props.checked, false);
+  assert.equal(toggle.props.disabled, false);
+
+  await act(async () => toggle.props.onChange({ target: { checked: true } }));
+  await settle();
+  assert.equal(listCalls(calls).at(-1).body.view.include_completed, true);
+  assert.equal(byLabel(root, "Show completed").props.checked, true);
+
+  await act(async () => button(root, "Reset").props.onClick());
+  await settle();
+  assert.deepEqual(listCalls(calls).at(-1).body.view, DEFAULT_VIEW, "Reset hides them again");
+});
+
+test("chosen statuses decide, so Show completed is disabled while statuses are picked", async () => {
+  const { host, calls } = browseHost();
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  await act(async () => byLabel(root, "Status: Done").props.onChange({ target: { checked: true } }));
+  await settle();
+  assert.deepEqual(listCalls(calls).at(-1).body.view.statuses, ["Done"], "a done status can be picked");
+  const toggle = byLabel(root, "Show completed");
+  assert.equal(toggle.props.disabled, true);
+  assert.match(toggle.props.title, /status selection/i);
+});
+
+test("the status filter marks done statuses", async () => {
+  const { host } = browseHost();
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  const marked = root.findAll((n) => n.props && n.props["data-done-status"] !== undefined && typeof n.type === "string");
+  assert.deepEqual(marked.map((n) => n.props["data-done-status"]), ["Done"]);
+});
+
+test("an empty list says completed items are hidden and offers to show them", async () => {
+  const { host, calls } = browseHost({ "items.list": { items: [], page: 1, total_pages: 1 } });
+  const root = (await render(React.createElement(bundle.makeBrowsePage(host)))).root;
+  assert.ok(textOf(root).includes("Completed items are hidden."));
+  await act(async () => button(root, "Show completed items").props.onClick());
+  await settle();
+  assert.equal(listCalls(calls).at(-1).body.view.include_completed, true);
+  assert.ok(!textOf(root).includes("Completed items are hidden."), "no hint once they are shown");
 });
 
 test("searching by key sends the key after a short pause", async () => {
@@ -1232,6 +1278,9 @@ test("a broken stored view falls back to the defaults", async () => {
   assert.deepEqual(bundle.normalizeView({ v: 1, view: { scope: 5, assignee: "boss", types: "Bug", sort: "title", order: "up" } }), DEFAULT_VIEW);
   assert.deepEqual(bundle.normalizeView(null), DEFAULT_VIEW);
   assert.deepEqual(bundle.normalizeView({ v: 1, view: { scope: "8", assignee: "user:5", types: ["Bug", 3] } }).types, ["Bug"]);
+  assert.equal(bundle.normalizeView({ v: 1, view: { include_completed: true } }).include_completed, true);
+  assert.equal(bundle.normalizeView({ v: 1, view: { include_completed: "yes" } }).include_completed, false, "only true shows completed items");
+  assert.equal(bundle.normalizeView({ v: 1, view: { sort: "due" } }).include_completed, false, "a view stored before the toggle hides completed items");
   const storage = { get: async () => { throw new Error("offline"); }, set: async () => { throw new Error("offline"); } };
   const { host, calls } = browseHost({}, { storage });
   await render(React.createElement(bundle.makeBrowsePage(host)));
