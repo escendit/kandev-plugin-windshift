@@ -61,6 +61,11 @@ changes status.
      person), **Type**, **Status** and **Priority** (several values each):
      the list matches Windshift. Without `users:read` the assignee filter
      offers only Me, Unassigned and Anyone.
+   - Completed items: with the default view, an item in a status of a
+     completed category (also a custom one, not only "Done") is not listed.
+     **Show completed** lists it. Picking that status in **Status** lists it
+     with the switch off, and the switch is disabled while statuses are
+     picked. The status filter marks done statuses.
    - Sort by Updated, Created, Priority and Due date, both directions.
    - Each row shows key, type icon and name, priority, title, status,
      assignee (avatar or initials), "updated …" with the exact time on

@@ -54,20 +54,26 @@ func TestBuildQL(t *testing.T) {
 		view browseView
 		ql   string
 	}{
-		{"me", browseView{Assignee: "me"}, `assignee = currentUser()`},
-		{"unassigned", browseView{Assignee: "unassigned"}, `assignee IS EMPTY`},
-		{"anyone", browseView{Assignee: "anyone"}, ``},
-		{"user", browseView{Assignee: "user:42"}, `assignee = 42`},
+		{"me", browseView{Assignee: "me"}, `assignee = currentUser() AND statusCompleted = false`},
+		{"unassigned", browseView{Assignee: "unassigned"}, `assignee IS EMPTY AND statusCompleted = false`},
+		{"anyone", browseView{Assignee: "anyone"}, `statusCompleted = false`},
+		{"user", browseView{Assignee: "user:42"}, `assignee = 42 AND statusCompleted = false`},
 		{"filters", browseView{Assignee: "anyone", Types: []string{"Bug", "Story"}, Statuses: []string{"To Do"}, Priorities: []string{"High"}},
 			`type IN ("Bug", "Story") AND status IN ("To Do") AND priority IN ("High")`},
-		{"escaping", browseView{Assignee: "anyone", Types: []string{`Say "hi" \ bye`}}, `type IN ("Say \"hi\" \\ bye")`},
+		{"escaping", browseView{Assignee: "anyone", Types: []string{`Say "hi" \ bye`}}, `type IN ("Say \"hi\" \\ bye") AND statusCompleted = false`},
 		{"key search", browseView{Assignee: "me", Search: "web-12"},
-			`assignee = currentUser() AND workspaceKey = "WEB" AND key >= "WEB-12" AND key < "WEB-13"`},
-		{"key prefix", browseView{Assignee: "anyone", Search: "WEB-"}, `workspaceKey = "WEB"`},
-		{"key prefix ending in 9", browseView{Assignee: "anyone", Search: "WEB-19"}, `workspaceKey = "WEB" AND key >= "WEB-19" AND key < "WEB-2"`},
-		{"key prefix of nines", browseView{Assignee: "anyone", Search: "WEB-99"}, `workspaceKey = "WEB" AND key >= "WEB-99"`},
-		{"key prefix with zero", browseView{Assignee: "anyone", Search: "WEB-10"}, `workspaceKey = "WEB" AND key >= "WEB-10" AND key < "WEB-11"`},
-		{"text search is not QL", browseView{Assignee: "anyone", Search: "fix login"}, ``},
+			`assignee = currentUser() AND statusCompleted = false AND workspaceKey = "WEB" AND key >= "WEB-12" AND key < "WEB-13"`},
+		{"key prefix", browseView{Assignee: "anyone", IncludeCompleted: true, Search: "WEB-"}, `workspaceKey = "WEB"`},
+		{"key prefix ending in 9", browseView{Assignee: "anyone", IncludeCompleted: true, Search: "WEB-19"}, `workspaceKey = "WEB" AND key >= "WEB-19" AND key < "WEB-2"`},
+		{"key prefix of nines", browseView{Assignee: "anyone", IncludeCompleted: true, Search: "WEB-99"}, `workspaceKey = "WEB" AND key >= "WEB-99"`},
+		{"key prefix with zero", browseView{Assignee: "anyone", IncludeCompleted: true, Search: "WEB-10"}, `workspaceKey = "WEB" AND key >= "WEB-10" AND key < "WEB-11"`},
+		{"text search is not QL", browseView{Assignee: "anyone", IncludeCompleted: true, Search: "fix login"}, ``},
+		// Completed items (#41): hidden by default, unless the view asks for
+		// them or names its statuses, whichever category those are in.
+		{"default hides completed", browseView{}, `assignee = currentUser() AND statusCompleted = false`},
+		{"show completed", browseView{IncludeCompleted: true}, `assignee = currentUser()`},
+		{"chosen statuses win", browseView{Statuses: []string{"Done"}}, `assignee = currentUser() AND status IN ("Done")`},
+		{"chosen statuses with completed shown", browseView{IncludeCompleted: true, Statuses: []string{"Done", "Open"}}, `assignee = currentUser() AND status IN ("Done", "Open")`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -121,10 +127,10 @@ func TestBuildQLResolvesMeToTheChosenWindshiftUser(t *testing.T) {
 	v := browseView{Assignee: "me", Search: "WEB-"}
 	require.NoError(t, v.normalize())
 	v.meUserID = 42
-	assert.Equal(t, `assignee = 42 AND workspaceKey = "WEB"`, v.ql())
+	assert.Equal(t, `assignee = 42 AND statusCompleted = false AND workspaceKey = "WEB"`, v.ql())
 
 	other := browseView{Assignee: "user:7"}
 	require.NoError(t, other.normalize())
 	other.meUserID = 42
-	assert.Equal(t, `assignee = 7`, other.ql(), "only Me follows the chosen user")
+	assert.Equal(t, `assignee = 7 AND statusCompleted = false`, other.ql(), "only Me follows the chosen user")
 }

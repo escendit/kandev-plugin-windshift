@@ -451,12 +451,14 @@ func (c *WindshiftClient) ListTimeProjects(ctx context.Context, workspaceID int)
 	return result, nil
 }
 
-// Status is a workspace status. Color is its category color, normalized.
+// Status is a workspace status. Color is its category color, normalized;
+// Done is set when its category counts as completed.
 type Status struct {
 	ID         int    `json:"id"`
 	Name       string `json:"name"`
 	BuiltinKey string `json:"builtin_key"`
 	Color      string `json:"color"`
+	Done       bool   `json:"done,omitempty"`
 }
 
 // ListStatuses returns a workspace's statuses.
@@ -467,7 +469,8 @@ func (c *WindshiftClient) ListStatuses(ctx context.Context, workspaceID int) ([]
 			Name       string `json:"name"`
 			BuiltinKey string `json:"builtin_key"`
 			Category   *struct {
-				Color string `json:"color"`
+				Color       string `json:"color"`
+				IsCompleted bool   `json:"is_completed"`
 			} `json:"category"`
 		} `json:"data"`
 	}
@@ -479,6 +482,7 @@ func (c *WindshiftClient) ListStatuses(ctx context.Context, workspaceID int) ([]
 		st := Status{ID: s.ID, Name: s.Name, BuiltinKey: s.BuiltinKey}
 		if s.Category != nil {
 			st.Color = normalizeColor(s.Category.Color)
+			st.Done = s.Category.IsCompleted
 		}
 		result = append(result, st)
 	}

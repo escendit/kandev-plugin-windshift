@@ -632,7 +632,7 @@ func TestItemsListTurnsTheViewIntoAWindshiftQuery(t *testing.T) {
 	query, err := url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
 	require.NoError(t, err)
 	assert.Equal(t, "", query.Get("workspace_id"), "all workspaces")
-	assert.Equal(t, `assignee IS EMPTY AND type IN ("Bug") AND priority IN ("High", "Low")`, query.Get("ql"))
+	assert.Equal(t, `assignee IS EMPTY AND type IN ("Bug") AND priority IN ("High", "Low") AND statusCompleted = false`, query.Get("ql"))
 	assert.Equal(t, "-priority", query.Get("sort"))
 	assert.Equal(t, "fix login", query.Get("search"))
 	assert.Equal(t, "2", query.Get("page"))
@@ -641,7 +641,7 @@ func TestItemsListTurnsTheViewIntoAWindshiftQuery(t *testing.T) {
 	require.Equal(t, 200, status, out)
 	query, _ = url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
 	assert.Equal(t, "7", query.Get("workspace_id"), "the configured workspace by default")
-	assert.Equal(t, `assignee = currentUser() AND workspaceKey = "WEB" AND key >= "WEB-1" AND key < "WEB-2"`, query.Get("ql"), "defaults to my items; a key prefix uses QL")
+	assert.Equal(t, `assignee = currentUser() AND statusCompleted = false AND workspaceKey = "WEB" AND key >= "WEB-1" AND key < "WEB-2"`, query.Get("ql"), "defaults to my open items; a key prefix uses QL")
 	assert.Equal(t, "", query.Get("search"))
 	assert.Equal(t, "-updated_at", query.Get("sort"))
 
@@ -659,25 +659,25 @@ func TestItemsListResolvesMeToTheUsersChosenWindshiftUser(t *testing.T) {
 	f := newActionFixture(t)
 	f.configure(t, "ws-a")
 
-	status, out := f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": 42, "view": map[string]any{"assignee": "me"}})
+	status, out := f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": 42, "view": map[string]any{"assignee": "me", "include_completed": true}})
 	require.Equal(t, 200, status, out)
 	query, _ := url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
 	assert.Equal(t, `assignee = 42`, query.Get("ql"))
 
-	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": 0, "view": map[string]any{"assignee": "me"}})
+	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": 0, "view": map[string]any{"assignee": "me", "include_completed": true}})
 	require.Equal(t, 200, status, out)
 	query, _ = url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
 	assert.Equal(t, `assignee = currentUser()`, query.Get("ql"), "no choice: the token owner")
 
-	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": -3, "view": map[string]any{"assignee": "me"}})
+	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": -3, "view": map[string]any{"assignee": "me", "include_completed": true}})
 	assert.Equal(t, 400, status, out)
 
-	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": 42, "me_base_url": "https://windshift.example.com", "view": map[string]any{"assignee": "me"}})
+	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": 42, "me_base_url": "https://windshift.example.com", "view": map[string]any{"assignee": "me", "include_completed": true}})
 	require.Equal(t, 200, status, out)
 	query, _ = url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
 	assert.Equal(t, `assignee = 42`, query.Get("ql"), "a choice made for this Windshift")
 
-	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": 42, "me_base_url": "https://old.example.com", "view": map[string]any{"assignee": "me"}})
+	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"me_user_id": 42, "me_base_url": "https://old.example.com", "view": map[string]any{"assignee": "me", "include_completed": true}})
 	require.Equal(t, 200, status, out)
 	query, _ = url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
 	assert.Equal(t, `assignee = currentUser()`, query.Get("ql"), "a choice made for another Windshift URL is ignored")
@@ -691,7 +691,27 @@ func TestItemsListWithoutAViewKeepsTheOldBehaviour(t *testing.T) {
 	query, _ := url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
 	assert.Equal(t, "7", query.Get("workspace_id"))
 	assert.Equal(t, "login", query.Get("search"))
-	assert.Equal(t, "", query.Get("ql"), "an older UI sees every assignee, as before")
+	assert.Equal(t, "", query.Get("ql"), "an older UI sees every assignee and completed items, as before")
+}
+
+func TestItemsListHidesCompletedItemsUnlessAsked(t *testing.T) {
+	f := newActionFixture(t)
+	f.configure(t, "ws-a")
+
+	status, out := f.invoke(t, "items.list", "ws-a", "", map[string]any{"view": map[string]any{}})
+	require.Equal(t, 200, status, out)
+	query, _ := url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
+	assert.Equal(t, `assignee = currentUser() AND statusCompleted = false`, query.Get("ql"), "a stored view without the field hides completed items")
+
+	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"view": map[string]any{"include_completed": true}})
+	require.Equal(t, 200, status, out)
+	query, _ = url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
+	assert.Equal(t, `assignee = currentUser()`, query.Get("ql"), "Show completed")
+
+	status, out = f.invoke(t, "items.list", "ws-a", "", map[string]any{"view": map[string]any{"statuses": []string{"Done"}}})
+	require.Equal(t, 200, status, out)
+	query, _ = url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
+	assert.Equal(t, `assignee = currentUser() AND status IN ("Done")`, query.Get("ql"), "a chosen done status is listed")
 }
 
 func TestItemsListReturnsRichItems(t *testing.T) {

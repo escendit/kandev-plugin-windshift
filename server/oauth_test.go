@@ -256,7 +256,7 @@ func TestOAuthModeUsesTheUsersMeChoice(t *testing.T) {
 	status, out := f.invokeAs(t, "user-1", "items.list", "ws-a", "", map[string]any{"me_user_id": 5, "me_base_url": "https://windshift.example.com", "view": map[string]any{"assignee": "me"}})
 	require.Equal(t, 200, status, out)
 	query, _ := url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
-	assert.Equal(t, "assignee = 5", query.Get("ql"), "an OAuth token's currentUser() is the agent, so the user's choice applies")
+	assert.Equal(t, "assignee = 5 AND statusCompleted = false", query.Get("ql"), "an OAuth token's currentUser() is the agent, so the user's choice applies")
 }
 
 func TestTheOAuthCallbackIsADeclaredWebhook(t *testing.T) {

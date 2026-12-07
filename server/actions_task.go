@@ -174,7 +174,9 @@ func (p *windshiftPlugin) itemsList(ctx context.Context, actx pluginsdk.Verified
 	if err := decode(body, &in); err != nil {
 		return nil, err
 	}
-	view := browseView{Assignee: "anyone", Search: in.Search} // an older UI listed every assignee
+	// An older UI sends no view; it listed every assignee and every item,
+	// completed ones included.
+	view := browseView{Assignee: "anyone", IncludeCompleted: true, Search: in.Search}
 	if in.View != nil {
 		view = *in.View
 	}

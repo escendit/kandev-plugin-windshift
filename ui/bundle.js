@@ -126,9 +126,11 @@ const VIEW_SAVE_DELAY_MS = 500;
 const SEARCH_DELAY_MS = 300;
 
 // defaultView is the browser's filter and sort before the user changes
-// anything: my items in the configured workspace, newest-updated first.
+// anything: my open items in the configured workspace, newest-updated first.
+// Items in a completed status category stay hidden until Show completed is
+// on or the user picks statuses (#41).
 export function defaultView() {
-  return { scope: "configured", assignee: "me", types: [], statuses: [], priorities: [], sort: "updated", order: "desc", search: "" };
+  return { scope: "configured", assignee: "me", types: [], statuses: [], priorities: [], include_completed: false, sort: "updated", order: "desc", search: "" };
 }
 
 // normalizeView reads a stored { v, view } record. Anything unknown falls
@@ -145,6 +147,7 @@ export function normalizeView(stored) {
     types: names(view.types),
     statuses: names(view.statuses),
     priorities: names(view.priorities),
+    include_completed: view.include_completed === true,
     sort: SORTS.some((o) => o.value === view.sort) ? view.sort : base.sort,
     order: view.order === "asc" || view.order === "desc" ? view.order : base.order,
     search: "",
@@ -1717,7 +1720,8 @@ function makeItemBrowser(host) {
           { key: o.name, className: "hover:bg-muted flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm" },
           box,
           h(CatalogIcon, { name: o.icon, color: o.color }),
-          h("span", { className: "truncate" }, o.name),
+          h("span", { className: o.done ? "text-muted-foreground truncate" : "truncate" }, o.name),
+          o.done ? h("span", { "data-done-status": o.name, className: "text-muted-foreground ml-auto text-[10px] uppercase" }, "done") : null,
         );
       }),
       value.length ? h(ui.Button, { size: "sm", variant: "ghost", onClick: () => onChange([]) }, "Clear") : null,
@@ -1805,9 +1809,28 @@ function makeItemBrowser(host) {
       assignee,
       h(MultiSelect, { label: "Type", options: pick("types"), value: view.types, onChange: set("types") }),
       h(MultiSelect, { label: "Status", options: pick("statuses"), value: view.statuses, onChange: set("statuses") }),
+      h(ShowCompleted, { view, onChange: set("include_completed") }),
       h(MultiSelect, { label: "Priority", options: pick("priorities"), value: view.priorities, onChange: set("priorities") }),
       sort,
       sameView(view, defaults) ? null : h(ui.Button, { size: "sm", variant: "ghost", onClick: () => change(defaults) }, "Reset"),
+    );
+  }
+
+  // ShowCompleted lists items in a completed status category too. Picked
+  // statuses decide on their own, so it is disabled while any are picked.
+  function ShowCompleted({ view, onChange }) {
+    const decided = view.statuses.length > 0;
+    return h(
+      "label",
+      { className: `flex items-center gap-2 text-sm ${decided ? "text-muted-foreground" : ""}` },
+      h(ui.Switch, {
+        "aria-label": "Show completed",
+        title: decided ? "Your status selection decides which items are listed." : "Also list items in a completed status.",
+        checked: view.include_completed,
+        disabled: decided,
+        onCheckedChange: (checked) => onChange(checked === true),
+      }),
+      "Show completed",
     );
   }
 
@@ -1872,6 +1895,19 @@ function makeItemBrowser(host) {
         ),
       ),
       renderAction(item, blocked),
+    );
+  }
+
+  // EmptyList says so, and points out hidden completed items when the view
+  // hides them. The task panel has no Show completed switch to undo it with,
+  // so it only says they are hidden.
+  function EmptyList({ view, compact, change }) {
+    const hidden = !view.include_completed && view.statuses.length === 0;
+    return h(
+      "div",
+      { className: "text-muted-foreground flex flex-wrap items-center gap-2 text-sm" },
+      h("p", null, hidden ? "No items found. Completed items are hidden." : "No items found."),
+      hidden && !compact ? h(ui.Button, { size: "sm", variant: "outline", onClick: () => change((v) => ({ ...v, include_completed: true })) }, "Show completed items") : null,
     );
   }
 
@@ -1941,7 +1977,7 @@ function makeItemBrowser(host) {
       { className: "grid w-full gap-3" },
       h(Toolbar, { view, change, facets, compact, defaults, identity, oauth }),
       action.error ? h(ErrorBox, { message: action.error, onRetry: load }) : null,
-      !action.error && result && items.length === 0 ? h("p", { className: "text-muted-foreground text-sm" }, "No items found.") : null,
+      !action.error && result && items.length === 0 ? h(EmptyList, { view, compact, change }) : null,
       h(
         "ul",
         { className: "grid w-full gap-2" },

@@ -227,7 +227,8 @@ func TestClientBrowseLookups(t *testing.T) {
 		"GET /rest/api/v2/workspaces/7/item-types": reply(200, `{"data":[{"id":1,"name":"Bug","display_name":"Bug","icon":"Bug","color":"red","sort_order":2},
 			{"id":2,"name":"Story","display_name":"","icon":"BookOpen","color":"","sort_order":1}]}`),
 		"GET /rest/api/v2/workspaces/7/priorities": reply(200, `{"data":[{"id":3,"name":"High","icon":"ChevronUp","color":"#F97316","sort_order":1}]}`),
-		"GET /rest/api/v2/workspaces/7/statuses":   reply(200, `{"data":[{"id":4,"name":"Open","builtin_key":"open","category":{"color":"blue"}}]}`),
+		"GET /rest/api/v2/workspaces/7/statuses": reply(200, `{"data":[{"id":4,"name":"Open","builtin_key":"open","category":{"color":"blue","is_completed":false}},
+			{"id":5,"name":"Released","category":{"color":"green","is_completed":true}}]}`),
 		"GET /rest/api/v2/workspaces/7/assignable-users": reply(200, `{"data":[{"id":5,"username":"ada","full_name":"Ada Lovelace","avatar_url":"/a/5.png"},
 			{"id":6,"username":"bob","full_name":"","avatar_url":null}]}`),
 		"GET /rest/api/v2/users/me": reply(200, `{"data":{"id":5,"username":"ada","full_name":"Ada Lovelace","avatar_url":"/a/5.png"}}`),
@@ -244,7 +245,8 @@ func TestClientBrowseLookups(t *testing.T) {
 
 	statuses, err := client.ListStatuses(ctx, 7)
 	require.NoError(t, err)
-	assert.Equal(t, []Status{{ID: 4, Name: "Open", BuiltinKey: "open", Color: "#3b82f6"}}, statuses)
+	assert.Equal(t, []Status{{ID: 4, Name: "Open", BuiltinKey: "open", Color: "#3b82f6"}, {ID: 5, Name: "Released", Color: "#22c55e", Done: true}}, statuses,
+		"a status is done when its category is completed, whatever its name")
 
 	users, err := client.ListAssignableUsers(ctx, 7)
 	require.NoError(t, err)
