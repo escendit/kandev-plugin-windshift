@@ -164,6 +164,13 @@ changes status.
      consent page: "did not grant access".
    - Wait more than an hour (or shorten the access token lifetime) and
      browse again: the token is refreshed without a new sign-in.
+10. **Workspace on/off** (needs two Kandev workspaces: A with Windshift on,
+    B with it off)
+    - Turn on **Hide disabled integrations from left panel navigation**. The
+      **Windshift** entry shows in A and is gone in B: on desktop, on a phone
+      and in the shortcut picker. With the option off, it shows in both.
+    - With B active, open a task from A: the Windshift panel is offered and
+      lists A's items. With A active, open a task from B: no Windshift panel.
 
 ## Results
 

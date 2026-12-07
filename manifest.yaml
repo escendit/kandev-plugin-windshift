@@ -11,10 +11,12 @@ author: "escendit"
 repo_url: "https://github.com/escendit/kandev-plugin-windshift"
 categories: ["connector", "automation"]
 
-# SDK 0.6.0 declares the SDK-wide host floor 0.106.0, the first Kandev release
-# with session turn timing (api_read session_turns) and plugin-owned
-# source-issue providers (source_issue_providers).
-min_kandev_version: "0.106.0"
+# SDK 0.7.0 declares the SDK-wide host floor 0.107.0, the first Kandev release
+# with plugin integration navigation (registerNavItem integrationId) and the
+# task's own workspace in the task panel context (workspaceId). Session turn
+# timing (api_read session_turns) and plugin-owned source-issue providers
+# (source_issue_providers) arrived in 0.106.0.
+min_kandev_version: "0.107.0"
 
 runtime:
   type: binary
