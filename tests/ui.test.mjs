@@ -701,7 +701,7 @@ test("the task panel is only offered where Windshift is enabled", async () => {
 });
 
 test("the task panel follows the task's workspace, not the active one", async () => {
-  // The active workspace is ws-a (fakeHost); Windshift is on only in ws-b.
+  // The active workspace is ws-b, where Windshift is on; it is off in ws-a.
   const state = { "ws-a": false, "ws-b": true };
   const { host } = fakeHost({ "settings.enabled": (input) => ({ enabled: state[input.workspaceId] }) }, { workspaceIds: ["ws-a", "ws-b"] });
   host.context.getActiveWorkspaceId = () => "ws-b";
