@@ -67,7 +67,7 @@ func TestPerUserBrowsingUsesTheCallersOwnToken(t *testing.T) {
 	require.Equal(t, 200, status, out)
 	assert.Equal(t, "crw_grace", *f.token)
 	query, _ := url.ParseQuery(f.lastCall("/rest/api/v2/items").Query)
-	assert.Equal(t, "assignee = currentUser()", query.Get("ql"), "with their own token Me is the user; a Me choice is ignored")
+	assert.Equal(t, "assignee = currentUser() AND statusCompleted = false", query.Get("ql"), "with their own token Me is the user; a Me choice is ignored")
 }
 
 func TestPerUserFacetsAreCachedPerUser(t *testing.T) {

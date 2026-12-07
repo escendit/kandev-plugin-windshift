@@ -37,6 +37,11 @@ type browseView struct {
 	Sort   string `json:"sort"`
 	Order  string `json:"order"`
 	Search string `json:"search"`
+	// IncludeCompleted lists items whose status is in a completed category
+	// too. Off by default, so views stored before it existed hide them (#41).
+	// Statuses chosen explicitly win: a view that names its statuses lists
+	// them whatever their category, so picking "Done" never comes back empty.
+	IncludeCompleted bool `json:"include_completed"`
 
 	// meUserID is the Windshift user "me" stands for, when the browsing
 	// user chose one. Zero means the token's owner. It is not part of the
@@ -158,6 +163,11 @@ func (v browseView) ql() string {
 			quoted[i] = qlString(value)
 		}
 		clauses = append(clauses, fmt.Sprintf("%s IN (%s)", f.field, strings.Join(quoted, ", ")))
+	}
+	if !v.IncludeCompleted && len(v.Statuses) == 0 {
+		// statusCompleted is the status category's "completed" flag, so
+		// custom done-like statuses are hidden too, not only "Done".
+		clauses = append(clauses, "statusCompleted = false")
 	}
 	if isKeyQuery(v.Search) {
 		clauses = append(clauses, keyPrefixQL(v.Search))
