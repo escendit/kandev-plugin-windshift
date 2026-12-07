@@ -14,10 +14,11 @@ func facetRoutes() map[string]func(http.ResponseWriter) {
 		"GET /rest/api/v2/workspaces": reply(200, `{"data":[{"id":7,"key":"WEB","name":"Web","active":true},{"id":8,"key":"OPS","name":"Ops","active":true}]}`),
 		"GET /rest/api/v2/workspaces/7/item-types": reply(200, `{"data":[{"id":1,"name":"Story","icon":"BookOpen","color":"green","sort_order":2},
 			{"id":2,"name":"Bug","icon":"Bug","color":"red","sort_order":1}]}`),
-		"GET /rest/api/v2/workspaces/8/item-types":       reply(200, `{"data":[{"id":9,"name":"bug","icon":"Bug","color":"#000000","sort_order":1},{"id":10,"name":"Incident","icon":"Flame","sort_order":3}]}`),
-		"GET /rest/api/v2/workspaces/7/priorities":       reply(200, `{"data":[{"id":3,"name":"Low","icon":"ChevronDown","sort_order":3},{"id":4,"name":"High","icon":"ChevronUp","color":"orange","sort_order":1}]}`),
-		"GET /rest/api/v2/workspaces/8/priorities":       reply(200, `{"data":[{"id":5,"name":"Urgent","icon":"ChevronsUp","sort_order":0}]}`),
-		"GET /rest/api/v2/workspaces/7/statuses":         reply(200, `{"data":[{"id":1,"name":"Open","category":{"color":"blue"}},{"id":9,"name":"Done","category":{"color":"green"}}]}`),
+		"GET /rest/api/v2/workspaces/8/item-types": reply(200, `{"data":[{"id":9,"name":"bug","icon":"Bug","color":"#000000","sort_order":1},{"id":10,"name":"Incident","icon":"Flame","sort_order":3}]}`),
+		"GET /rest/api/v2/workspaces/7/priorities": reply(200, `{"data":[{"id":3,"name":"Low","icon":"ChevronDown","sort_order":3},{"id":4,"name":"High","icon":"ChevronUp","color":"orange","sort_order":1}]}`),
+		"GET /rest/api/v2/workspaces/8/priorities": reply(200, `{"data":[{"id":5,"name":"Urgent","icon":"ChevronsUp","sort_order":0}]}`),
+		"GET /rest/api/v2/workspaces/7/statuses": reply(200, `{"data":[{"id":1,"name":"Open","category":{"color":"blue"}},{"id":9,"name":"Done","category":{"color":"green","is_completed":true}},
+			{"id":10,"name":"Review","category":{"color":"yellow"}}]}`),
 		"GET /rest/api/v2/workspaces/8/statuses":         reply(200, `{"data":[{"id":11,"name":"open"},{"id":12,"name":"Triage"}]}`),
 		"GET /rest/api/v2/workspaces/7/assignable-users": reply(200, `{"data":[{"id":5,"username":"ada","full_name":"Ada","avatar_url":"/a/5.png"}]}`),
 		"GET /rest/api/v2/users/me":                      reply(200, `{"data":{"id":5,"username":"ada","full_name":"Ada"}}`),
@@ -48,6 +49,8 @@ func TestItemsFacetsForTheConfiguredWorkspace(t *testing.T) {
 	assert.Equal(t, map[string]any{"name": "Bug", "icon": "Bug", "color": "#ef4444"}, out["types"].([]any)[0])
 	assert.Equal(t, []string{"High", "Low"}, names(t, out["priorities"]))
 	assert.Equal(t, map[string]any{"name": "Open", "color": "#3b82f6"}, out["statuses"].([]any)[0])
+	assert.Equal(t, []string{"Open", "Review", "Done"}, names(t, out["statuses"]), "done statuses come last")
+	assert.Equal(t, map[string]any{"name": "Done", "color": "#22c55e", "done": true}, out["statuses"].([]any)[2])
 	assert.Equal(t, true, out["users_available"])
 	assert.Equal(t, []any{map[string]any{"id": float64(5), "name": "Ada", "avatar_url": "https://windshift.example.com/a/5.png"}}, out["users"])
 	assert.Equal(t, map[string]any{"id": float64(5), "name": "Ada"}, out["me"])
@@ -62,7 +65,7 @@ func TestItemsFacetsAcrossAllWorkspacesMergesByName(t *testing.T) {
 	require.Equal(t, 200, status, out)
 	assert.Equal(t, []string{"Bug", "Story", "Incident"}, names(t, out["types"]), "bug and Bug are one entry")
 	assert.Equal(t, []string{"Urgent", "High", "Low"}, names(t, out["priorities"]))
-	assert.Equal(t, []string{"Open", "Done", "Triage"}, names(t, out["statuses"]))
+	assert.Equal(t, []string{"Open", "Review", "Triage", "Done"}, names(t, out["statuses"]), "merged by name, done statuses last")
 }
 
 func TestItemsFacetsSkipAFailingWorkspaceOnlyForAllWorkspaces(t *testing.T) {

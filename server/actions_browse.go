@@ -86,6 +86,8 @@ type facetValue struct {
 	Name  string `json:"name"`
 	Icon  string `json:"icon,omitempty"`
 	Color string `json:"color"`
+	// Done marks a status in a completed category.
+	Done  bool `json:"done,omitempty"`
 	order int
 }
 
@@ -146,7 +148,7 @@ func (p *windshiftPlugin) itemsFacets(ctx context.Context, actx pluginsdk.Verifi
 			priorities = append(priorities, facetValue{Name: pr.Name, Icon: pr.Icon, Color: pr.Color, order: pr.SortOrder})
 		}
 		for _, s := range wf.statuses {
-			statuses = append(statuses, facetValue{Name: s.Name, Color: s.Color})
+			statuses = append(statuses, facetValue{Name: s.Name, Color: s.Color, Done: s.Done})
 		}
 	}
 
@@ -180,7 +182,7 @@ func (p *windshiftPlugin) itemsFacets(ctx context.Context, actx pluginsdk.Verifi
 
 	return map[string]any{
 		"workspaces": nonNil(workspaces), "configured_workspace_id": settings.WindshiftWorkspaceID,
-		"types": mergeFacets(types, true), "priorities": mergeFacets(priorities, true), "statuses": mergeFacets(statuses, false),
+		"types": mergeFacets(types, true), "priorities": mergeFacets(priorities, true), "statuses": doneLast(mergeFacets(statuses, false)),
 		"users": userViews, "users_available": usersAvailable, "me": me,
 		"base_url": settings.BaseURL, "auth_mode": settings.Mode(),
 	}, nil
@@ -248,6 +250,15 @@ func mergeFacets(values []facetValue, sorted bool) []facetValue {
 		sort.SliceStable(out, func(i, j int) bool { return out[i].order < out[j].order })
 	}
 	return out
+}
+
+// doneLast moves statuses in a completed category behind the open ones,
+// keeping Windshift's order within each group. A name that is done in one
+// workspace and open in another keeps its first workspace's flag; the list
+// itself filters each item by its own status category.
+func doneLast(statuses []facetValue) []facetValue {
+	sort.SliceStable(statuses, func(i, j int) bool { return !statuses[i].Done && statuses[j].Done })
+	return statuses
 }
 
 func isAuthError(err error) bool {
