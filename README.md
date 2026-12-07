@@ -62,6 +62,13 @@ each Kandev workspace to a self-hosted [Windshift](https://windshift.sh/) instan
     linked to a task; the others show a disabled button.
   - Filter by assignee (**Me** by default, Unassigned, Anyone, or a person),
     item type, status and priority, with several values each.
+  - Completed items are hidden by default: those whose Windshift status is in
+    a status category marked as completed, whatever the status is called
+    ("Done", "Released", "Won't do", …). Turn on **Show completed** to list
+    them too. Picking statuses in the status filter lists exactly those
+    statuses, done ones included, so **Show completed** is off while any are
+    picked. Done statuses are marked in the status filter. The task panel's
+    **Link** list hides completed items as well.
   - **Me**: with a shared token, the Windshift user you chose under
     **Settings > Integrations > Windshift > Your Windshift connection**.
     Choosing is optional; until you do, **Me** shows the items of the
