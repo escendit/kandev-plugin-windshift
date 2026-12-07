@@ -306,6 +306,20 @@ test("task panel lists items from the task's workspace, not the active one", asy
   assert.ok(button(renderer.root, "Unlink"));
 });
 
+test("task panel hides completed items and has no switch to show them", async () => {
+  const { host, calls } = fakeHost({
+    "task.get": () => ({ link: null }),
+    "items.list": { items: [], page: 1, total_pages: 1 },
+  });
+  const root = (await render(React.createElement(bundle.makeTaskPanel(host), { taskId: "task-1", panelId: "p" }))).root;
+  const lists = calls.filter((c) => c.key === "items.list");
+  assert.ok(lists.length > 0);
+  assert.ok(lists.every((c) => c.body.view.include_completed === false && c.body.view.statuses.length === 0), "the panel always hides completed items");
+  assert.ok(textOf(root).includes("Completed items are hidden."));
+  assert.equal(root.findAll((n) => n.props && n.props["aria-label"] === "Show completed").length, 0, "no Show completed switch");
+  assert.throws(() => button(root, "Show completed items"), "no button to undo it in the panel");
+});
+
 // A colored badge is a plain span tinted with the color, plus a dot.
 function coloredBadge(root, label) {
   return root.findAll((n) => n.type === "span" && n.props["data-color"] && textOf(n) === label)[0];
