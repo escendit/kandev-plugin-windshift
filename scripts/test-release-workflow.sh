@@ -44,11 +44,30 @@ require "$prepare" 'client-id: \$\{\{ vars\.RELEASE_APP_CLIENT_ID \}\}' \
 	'the app token must use vars.RELEASE_APP_CLIENT_ID'
 require "$prepare" 'private-key: \$\{\{ secrets\.RELEASE_APP_PRIVATE_KEY \}\}' \
 	'the app token must use secrets.RELEASE_APP_PRIVATE_KEY'
-awk '/- name: Check out main and release tags/ { step = 1; next }
-	step && /^      - name:/ { exit }
-	step' "$prepare" > "$test_dir/checkout-main.yml"
-require "$test_dir/checkout-main.yml" 'token: \$\{\{ steps\.app-token\.outputs\.token \}\}' \
-	'the main checkout must use the app token, or git pushes with GITHUB_TOKEN'
+step() {
+	awk -v name="- name: $1" '
+		index($0, name) { found = 1; next }
+		found && /^      - name:/ { exit }
+		found' "$prepare" > "$test_dir/$2.yml"
+}
+step 'Check out main and release tags' checkout-main
+step 'Commit and tag validated release metadata' push
+# The bypass token must never sit in git config while the checks run dependency code.
+require "$test_dir/checkout-main.yml" 'persist-credentials: false' \
+	'the main checkout must not save credentials in git config'
+reject "$test_dir/checkout-main.yml" 'token:' \
+	'the main checkout must not get the app token'
+require "$test_dir/push.yml" 'APP_TOKEN: \$\{\{ steps\.app-token\.outputs\.token \}\}' \
+	'the push step must get the app token'
+require "$test_dir/push.yml" 'git push "\$RELEASE_REMOTE" HEAD:main' \
+	'the release commit must be pushed with the app token'
+require "$test_dir/push.yml" 'git push "\$RELEASE_REMOTE" "\$TAG"' \
+	'the release tag must be pushed with the app token'
+reject "$test_dir/push.yml" 'git push origin' \
+	'pushes to origin would run without the app token'
+awk '/- name: Mint release app token/ { print "mint"; exit }
+	/- name: Run required checks and verify the candidate package/ { print "checks"; exit }' \
+	"$prepare" | grep -qx checks || fail 'the app token must be minted after the checks run'
 require "$prepare" 'git config user\.name "escendit-release\[bot\]"' \
 	'the release commit must be authored by escendit-release[bot]'
 require "$prepare" 'git config user\.email "366125712\+escendit-release\[bot\]@users\.noreply\.github\.com"' \

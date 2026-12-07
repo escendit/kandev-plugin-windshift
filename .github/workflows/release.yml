@@ -58,22 +58,15 @@ jobs:
             exit 1
           }
 
-      # Runs on dry runs too, so a dry run checks the app setup.
-      - name: Mint release app token
-        id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-
-      # Checkout stores the token for git, so later pushes run as the app.
+      # No credentials are saved in git config, so the dependency code that the
+      # checks below run cannot push. Only the final push step gets the app token.
       - name: Check out main and release tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: plugin
           ref: main
           fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
       - name: Read pinned packaging-tool revision
         id: tooling
@@ -217,22 +210,34 @@ jobs:
           PACKAGE_FILE="$(make --no-print-directory -s package-file)"
           sh scripts/verify-release-version.sh "$TAG" "$PACKAGE_FILE"
 
-      # The tag push starts this workflow's publish job in a new run.
+      # Minted after the checks so no earlier step can reach it, and on dry runs
+      # too so a dry run checks the app setup.
+      - name: Mint release app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      # Pushes as the release app, which bypasses main's ruleset. The tag push
+      # starts this workflow's publish job in a new run.
       - name: Commit and tag validated release metadata
         if: ${{ !inputs.dry_run }}
         working-directory: plugin
         env:
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
+          RELEASE_REMOTE="https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git config user.name "escendit-release[bot]"
           git config user.email "366125712+escendit-release[bot]@users.noreply.github.com"
           git add manifest.yaml Makefile CHANGELOG.md
           git commit -m "release: $VERSION"
-          git push origin HEAD:main
+          git push "$RELEASE_REMOTE" HEAD:main
           git tag -a "$TAG" -m "Release $VERSION"
-          git push origin "$TAG"
+          git push "$RELEASE_REMOTE" "$TAG"
 
   publish:
     name: Verify package and publish release

@@ -23,10 +23,15 @@ added to a ruleset bypass list.
   `main` ruleset's bypass list (mode *always*). Its client ID is the
   repository variable `RELEASE_APP_CLIENT_ID`; its private key is the
   secret `RELEASE_APP_PRIVATE_KEY`.
-- The `prepare` job mints an app token with `actions/create-github-app-token`
-  and passes it to the `actions/checkout` of `main`, so `git push` runs as the
-  app. Setting the token only as an env var on the push step does not work:
-  checkout has already configured git with `GITHUB_TOKEN`.
+- The bypass token never sits in git config while dependency code runs. The
+  `prepare` job checks out `main` with `persist-credentials: false`, runs the
+  checks, and only then mints an app token with
+  `actions/create-github-app-token`. Only the push step gets the token, and
+  it pushes to an explicit `https://x-access-token:…@github.com/…` URL. (If the
+  token went to `actions/checkout`, it would sit in `.git/config` during
+  `npm ci` and `make test`, and any dependency could push to `main` without
+  checks.) The repository is public, so `git ls-remote` in the version check
+  needs no credentials.
 - Release commits are authored by `escendit-release[bot]`
   (`366125712+escendit-release[bot]@users.noreply.github.com`).
 - `prepare` keeps `contents: read` for `GITHUB_TOKEN`. All writes go through
