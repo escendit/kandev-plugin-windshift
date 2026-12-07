@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.6.0] - 2026-12-07
+
+### Changed
+
+- fix: push release commits as the release app so main's checks are bypassed (#44) (f4657ac)
+- feat: hide completed items in the item browser by default (#42) (ada913f)
+- chore: bump plugin SDK to 0.7.0 and drop the workspace-toggle fallbacks (#39) (ac6870d)
+- feat: on/off switch on the Windshift integration card, nav and panel follow the workspace toggle (#38) (a30ad91)
+- chore(deps): update dependency @kdlbs/plugin-sdk to v0.6.0 (#15) (714871b)
+- chore(deps): update actions/setup-node digest to 8fccf15 (#32) (3018b11)
+- feat: map "Me" to each Kandev user's own Windshift user (#36) (25024be)
+- feat: act as the windshift source-issue provider for Kandev (#35) (9d6f950)
+- feat: enable the Agent turns time source with Kandev session turn timing (#33) (22fddee)
+- feat: prefill repository and branch from Windshift SCM links (#31) (d452219)
+- chore(deps): update softprops/action-gh-release action to v3 (#22) (c33164d)
+- chore(deps): update dependency node to v26 (#21) (a3a20cd)
+- chore(deps): update actions/setup-node action to v7 (#20) (537aa92)
+- chore(deps): update actions/setup-go action to v7 (#19) (328805c)
+- chore(deps): update actions/checkout action to v7 (#18) (e35d812)
+- chore(deps): update actions/setup-node digest to 2499707 (#14) (4f12eed)
+- chore(deps): update actions/checkout digest to d23441a (#11) (a682f28)
+
+
 ## [0.5.0] - 2026-11-30
 
 ### Changed
