@@ -9,7 +9,7 @@
     "test:ui": "node --test \"tests/**/*.test.mjs\""
   },
   "devDependencies": {
-    "@kdlbs/plugin-sdk": "0.6.0",
+    "@kdlbs/plugin-sdk": "0.7.0",
     "react": "19.3.1",
     "react-test-renderer": "19.3.1"
   }
