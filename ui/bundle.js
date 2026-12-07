@@ -2046,12 +2046,12 @@ export function makeTaskPanel(host) {
     );
   }
 
-  return function WindshiftTaskPanel({ taskId }) {
+  return function WindshiftTaskPanel({ taskId, workspaceId: taskWorkspaceId }) {
     const action = useAction(host);
     const [state, setState] = host.React.useState(null);
-    // The task's own workspace (from task.get), which can differ from the
-    // active one; the active workspace is only a fallback.
-    const workspaceId = (state && state.workspace_id) || host.context.getActiveWorkspaceId();
+    // The task's own workspace, which can differ from the active one: as
+    // verified by the backend (task.get), else as passed by the host.
+    const workspaceId = (state && state.workspace_id) || taskWorkspaceId;
 
     const load = host.React.useCallback(async () => {
       const result = await action.run("task.get", { taskId });
@@ -2276,17 +2276,14 @@ window.registerKandevPlugin(PLUGIN_ID, {
       icon,
       mobileEnabled: true,
       Component: makeTaskPanel(host),
-      // Newer hosts pass the task's workspace; on older ones the active
-      // workspace stands in.
-      visible: (context) => {
-        const workspaceId = (context && context.workspaceId) || host.context.getActiveWorkspaceId();
+      // The host passes the task's own workspace, not the active one.
+      visible: ({ workspaceId }) => {
         store.ensure(workspaceId);
         return store.get(workspaceId) === true;
       },
     });
-    // integrationId lets hosts with plugin integration navigation hide the
-    // entry where Windshift is off (with "Hide disabled integrations" on);
-    // older hosts ignore it and always show the entry.
+    // integrationId lets Kandev hide the entry where Windshift is off when
+    // "Hide disabled integrations" is on, like GitHub, Jira and Linear.
     registry.registerNavItem({ id: "windshift", label: "Windshift", path: "/windshift", icon, section: "integrations", integrationId: INTEGRATION_ID });
     registry.registerRoute("/windshift", makeBrowsePage(host, store), { topbar: { title: "Windshift", subtitle: WINDSHIFT_SUBTITLE, icon } });
   },

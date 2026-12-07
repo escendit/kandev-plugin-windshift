@@ -149,7 +149,7 @@ test("registers settings, task panel, and the browse page", async () => {
   assert.equal(registrations.panel.id, "windshift");
   assert.equal(registrations.route, "/windshift");
   assert.equal(registrations.nav.section, "integrations");
-  assert.equal(registrations.nav.integrationId, "windshift", "newer hosts hide the entry where Windshift is off");
+  assert.equal(registrations.nav.integrationId, "windshift", "Kandev hides the entry where Windshift is off");
 
   const topbar = registrations.routeOptions.topbar;
   assert.equal(topbar.title, "Windshift");
@@ -692,21 +692,32 @@ test("the task panel is only offered where Windshift is enabled", async () => {
   const { host } = fakeHost({ "settings.enabled": (input) => ({ enabled: state[input.workspaceId] }) });
   const { panel } = initialize(host);
   await settle();
-  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), false);
+  assert.equal(panel.visible({ taskId: "t", workspaceId: "ws-a", sessionId: null, presentation: "desktop" }), false);
 
   state["ws-a"] = true;
   const fresh = initialize(host); // e.g. after a plugin reload
   await settle();
-  assert.equal(fresh.panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), true);
+  assert.equal(fresh.panel.visible({ taskId: "t", workspaceId: "ws-a", sessionId: null, presentation: "desktop" }), true);
 });
 
-test("the task panel follows the task's workspace when the host provides it", async () => {
+test("the task panel follows the task's workspace, not the active one", async () => {
+  // The active workspace is ws-a (fakeHost); Windshift is on only in ws-b.
   const state = { "ws-a": false, "ws-b": true };
   const { host } = fakeHost({ "settings.enabled": (input) => ({ enabled: state[input.workspaceId] }) }, { workspaceIds: ["ws-a", "ws-b"] });
+  host.context.getActiveWorkspaceId = () => "ws-b";
   const { panel } = initialize(host);
   await settle();
-  assert.equal(panel.visible({ taskId: "t", workspaceId: "ws-b", sessionId: null, presentation: "desktop" }), true, "the task's workspace, not the active one");
-  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), false, "older hosts: the active workspace");
+  assert.equal(panel.visible({ taskId: "t", workspaceId: "ws-b", sessionId: null, presentation: "desktop" }), true);
+  assert.equal(panel.visible({ taskId: "t", workspaceId: "ws-a", sessionId: null, presentation: "desktop" }), false, "a ws-a task while ws-b is active");
+});
+
+test("the task panel lists the task's workspace, not the active one, when task.get has none", async () => {
+  const { host, calls } = fakeHost({ "task.get": { enabled: true, link: null }, "items.list": { items: [], page: 1, total_pages: 1 } });
+  await render(React.createElement(bundle.makeTaskPanel(host), { taskId: "task-1", workspaceId: "ws-b", panelId: "p" }));
+  await settle();
+  const lists = calls.filter((c) => c.key === "items.list");
+  assert.ok(lists.length > 0, "the panel lists items");
+  assert.ok(lists.every((c) => c.workspaceId === "ws-b"), lists.map((c) => c.workspaceId).join(", "));
 });
 
 test("an open task panel renders nothing once Windshift is disabled", async () => {
@@ -737,13 +748,13 @@ test("a failed enabled read is retried, so a backend that was still starting rec
   const { panel, route } = initialize(host);
   await settle();
   assert.deepEqual(published, [["windshift", "ws-a", false]]);
-  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), false);
+  assert.equal(panel.visible({ taskId: "t", workspaceId: "ws-a", sessionId: null, presentation: "desktop" }), false);
   await settle();
 
   ready = true;
-  panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }); // the host's next evaluation retries the read
+  panel.visible({ taskId: "t", workspaceId: "ws-a", sessionId: null, presentation: "desktop" }); // the host's next evaluation retries the read
   await settle();
-  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), true, "the panel re-reads after a failure");
+  assert.equal(panel.visible({ taskId: "t", workspaceId: "ws-a", sessionId: null, presentation: "desktop" }), true, "the panel re-reads after a failure");
   const root = (await render(React.createElement(route.Component))).root;
   assert.ok(!textOf(root).includes("isn't enabled"));
   assert.deepEqual(published.at(-1), ["windshift", "ws-a", true]);
@@ -765,7 +776,7 @@ test("a slow enabled read does not overwrite a toggle saved after it started", a
   resolveRead({ enabled: false }); // answered before the toggle was saved
   await settle();
   assert.deepEqual(published.at(-1), ["windshift", "ws-a", true]);
-  assert.equal(panel.visible({ taskId: "t", sessionId: null, presentation: "desktop" }), true);
+  assert.equal(panel.visible({ taskId: "t", workspaceId: "ws-a", sessionId: null, presentation: "desktop" }), true);
 });
 
 // ---------- Browsing: layout, rows, filters, sort, persistence ----------
