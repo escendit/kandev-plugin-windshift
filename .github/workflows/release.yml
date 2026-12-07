@@ -1,7 +1,16 @@
 name: release
 
-# Manual releases validate the candidate package before changing main or tags.
-# Pushed release tags run the same checks before GitHub publishes assets.
+# A release takes two runs of this workflow:
+# 1. workflow_dispatch (prepare): validates the candidate package, then pushes
+#    the `release: x.y.z` commit to main and the vX.Y.Z tag as the release
+#    GitHub App. The app is on main's ruleset bypass list; GITHUB_TOKEN cannot
+#    be, so a GITHUB_TOKEN push fails the required status checks (GH013).
+# 2. push of the vX.Y.Z tag (publish): re-verifies the tagged package and
+#    publishes the GitHub release. App-token pushes trigger workflows, so the
+#    tag push from step 1 starts this run; it is the only publish path. The
+#    release commit on main starts nothing, since no workflow runs on pushes
+#    to main. A manually pushed release tag takes the same path.
+# See docs/decisions/0003-release-app-bypass.md.
 on:
   push:
     tags:
@@ -23,8 +32,11 @@ on:
         type: boolean
         default: false
 
+# One group per event. A group keeps only one pending run, and a newly queued
+# run cancels it. With a shared group, a second dispatch could cancel the
+# pending tag run of the release before it, so that release never published.
 concurrency:
-  group: plugin-release
+  group: plugin-release-${{ github.event_name }}
   cancel-in-progress: false
 
 permissions:
@@ -35,10 +47,9 @@ jobs:
     name: Validate and prepare release commit
     if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
+    # Writes to main and tags go through the release app token, not GITHUB_TOKEN.
     permissions:
-      contents: write
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
+      contents: read
     steps:
       - name: Require main
         env:
@@ -50,12 +61,15 @@ jobs:
             exit 1
           }
 
+      # No credentials are saved in git config, so the dependency code that the
+      # checks below run cannot push. Only the final push step gets the app token.
       - name: Check out main and release tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: plugin
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Read pinned packaging-tool revision
         id: tooling
@@ -147,7 +161,7 @@ jobs:
 
       - name: Report dry run
         if: ${{ inputs.dry_run }}
-        run: echo "Would commit, tag, and publish ${{ steps.version.outputs.tag }}."
+        run: echo "Would commit and tag ${{ steps.version.outputs.tag }} as the release app; the tag push would publish it."
 
       - name: Update release metadata and changelog
         if: ${{ !inputs.dry_run }}
@@ -199,31 +213,38 @@ jobs:
           PACKAGE_FILE="$(make --no-print-directory -s package-file)"
           sh scripts/verify-release-version.sh "$TAG" "$PACKAGE_FILE"
 
+      # Minted after the checks so no earlier step can reach it, and on dry runs
+      # too so a dry run checks the app setup.
+      - name: Mint release app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      # Pushes as the release app, which bypasses main's ruleset. The tag push
+      # starts this workflow's publish job in a new run.
       - name: Commit and tag validated release metadata
         if: ${{ !inputs.dry_run }}
         working-directory: plugin
         env:
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          RELEASE_REMOTE="https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git config user.name "escendit-release[bot]"
+          git config user.email "366125712+escendit-release[bot]@users.noreply.github.com"
           git add manifest.yaml Makefile CHANGELOG.md
           git commit -m "release: $VERSION"
-          git push origin HEAD:main
+          git push "$RELEASE_REMOTE" HEAD:main
           git tag -a "$TAG" -m "Release $VERSION"
-          git push origin "$TAG"
+          git push "$RELEASE_REMOTE" "$TAG"
 
   publish:
     name: Verify package and publish release
-    needs: prepare
-    if: >-
-      ${{
-        always() &&
-        (github.event_name == 'push' ||
-        (github.event_name == 'workflow_dispatch' && !inputs.dry_run && needs.prepare.result == 'success'))
-      }}
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -232,7 +253,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: plugin
-          ref: ${{ github.event_name == 'push' && github.ref || needs.prepare.outputs.tag }}
+          ref: ${{ github.ref }}
 
       - name: Read pinned packaging-tool revision
         id: tooling
@@ -274,7 +295,7 @@ jobs:
         id: verify
         working-directory: plugin
         env:
-          TAG: ${{ github.event_name == 'push' && github.ref_name || needs.prepare.outputs.tag }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           sh scripts/verify-release-version.sh "$TAG"

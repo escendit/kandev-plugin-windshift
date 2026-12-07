@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := build
 
 .PHONY: build run test test-backend test-ui test-e2e test-package-verifier \
-	test-release-version check-format fmt vet \
+	test-release-version test-release-workflow check-format fmt vet \
 	sdk-check package package-host package-file verify-package verify-package-host clean
 
 # When you rename the plugin, update BIN and VERSION to match manifest.yaml's
@@ -32,7 +32,7 @@ build: sdk-check
 run: build
 	./$(BIN)
 
-test: test-backend test-ui test-package-verifier test-release-version
+test: test-backend test-ui test-package-verifier test-release-version test-release-workflow
 
 test-backend:
 	go test -race ./server/...
@@ -50,6 +50,9 @@ test-package-verifier:
 
 test-release-version:
 	sh scripts/test-verify-release-version.sh
+
+test-release-workflow:
+	sh scripts/test-release-workflow.sh
 
 fmt:
 	gofmt -l server
